@@ -1,0 +1,18 @@
+/****************************************************************************
+ *
+ *   Portions derived from TinyMPC. See THIRD_PARTY_LICENSES.md.
+ *
+ * SPDX-License-Identifier: MIT
+ *
+ ****************************************************************************/
+
+#pragma once
+
+
+// Default settings
+#define TINY_DEFAULT_ABS_PRI_TOL        (1e-03)
+#define TINY_DEFAULT_ABS_DUA_TOL        (1e-03)
+#define TINY_DEFAULT_MAX_ITER           (1000)
+#define TINY_DEFAULT_CHECK_TERMINATION  (1)
+#define TINY_DEFAULT_EN_STATE_BOUND     (1)
+#define TINY_DEFAULT_EN_INPUT_BOUND     (1)

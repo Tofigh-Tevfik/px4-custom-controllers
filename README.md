@@ -1,62 +1,130 @@
-# PX4 Drone Autopilot
+# PX4 Custom Controllers: DFBC, MPC/CMPC, and INDI
 
-[![Releases](https://img.shields.io/github/release/PX4/PX4-Autopilot.svg)](https://github.com/PX4/PX4-Autopilot/releases) [![DOI](https://zenodo.org/badge/22634/PX4/PX4-Autopilot.svg)](https://zenodo.org/badge/latestdoi/22634/PX4/PX4-Autopilot)
+This repository is an unofficial research fork of PX4-Autopilot for testing
+custom multirotor control laws. It adds DFBC, MPC, CMPC, and INDI-related
+controller paths while preserving the surrounding PX4 flight-stack structure.
 
-[![Build Targets](https://github.com/PX4/PX4-Autopilot/actions/workflows/build_all_targets.yml/badge.svg?branch=main)](https://github.com/PX4/PX4-Autopilot/actions/workflows/build_all_targets.yml) [![SITL Tests](https://github.com/PX4/PX4-Autopilot/workflows/SITL%20Tests/badge.svg?branch=master)](https://github.com/PX4/PX4-Autopilot/actions?query=workflow%3A%22SITL+Tests%22)
+This is not an official PX4 project. Use it as research software, validate in
+SITL first, and do not fly it on real hardware without a full safety review.
 
-[![Discord Shield](https://discordapp.com/api/guilds/1022170275984457759/widget.png?style=shield)](https://discord.gg/dronecode)
+## PX4 Base
 
-This repository holds the [PX4](http://px4.io) flight control solution for drones, with the main applications located in the [src/modules](https://github.com/PX4/PX4-Autopilot/tree/main/src/modules) directory. It also contains the PX4 Drone Middleware Platform, which provides drivers and middleware to run drones.
+The clean public branch is based on PX4-Autopilot commit:
 
-PX4 is highly portable, OS-independent and supports Linux, NuttX and MacOS out of the box.
+```text
+e0137fe7a7a1be179db7d04b8703ef77c71a656e
+```
 
-* Official Website: http://px4.io (License: BSD 3-clause, [LICENSE](https://github.com/PX4/PX4-Autopilot/blob/main/LICENSE))
-* [Supported airframes](https://docs.px4.io/main/en/airframes/airframe_reference.html) ([portfolio](https://px4.io/ecosystem/commercial-systems/)):
-  * [Multicopters](https://docs.px4.io/main/en/frames_multicopter/)
-  * [Fixed wing](https://docs.px4.io/main/en/frames_plane/)
-  * [VTOL](https://docs.px4.io/main/en/frames_vtol/)
-  * [Autogyro](https://docs.px4.io/main/en/frames_autogyro/)
-  * [Rover](https://docs.px4.io/main/en/frames_rover/)
-  * many more experimental types (Blimps, Boats, Submarines, High Altitude Balloons, Spacecraft, etc)
-* Releases: [Downloads](https://github.com/PX4/PX4-Autopilot/releases)
+Only the controller-related source changes, uORB messages, work-queue wiring,
+SITL board config, and intended trajectory files are included in this branch.
+Flight logs, generated result archives, local editor files, manuscript files,
+and private traces are intentionally excluded.
 
-## Releases
+## Added Components
 
-Release notes and supporting information for PX4 releases can be found on the [Developer Guide](https://docs.px4.io/main/en/releases/).
+- `src/lib/custom_pos_control`: DFBC position/attitude control, position MPC,
+  and conic/time-varying CMPC support.
+- `src/lib/custom_att_control`: attitude MPC and INDI attitude-control support.
+- `src/modules/custom_pos_control`: Offboard custom controller module.
+- `src/modules/trajectory_reader`: trajectory and position-reference publisher.
+- `src/modules/tracking_logger`: CSV logger for tracking experiments.
+- `msg/MultiTrajectorySetpoint.msg`: horizon setpoints for MPC/CMPC.
+- `msg/TrackingLogSample.msg`: tracking samples for experiment logging.
+- `src/modules/mc_rate_control`: INDI rate-setpoint correction path.
+- `src/lib/matrix`: small Matrix/Vector API additions needed by the embedded
+  TinyMPC-style solver code.
 
-## Building a PX4 based drone, rover, boat or robot
+## Controller Selection
 
-The [PX4 User Guide](https://docs.px4.io/main/en/) explains how to assemble [supported vehicles](https://docs.px4.io/main/en/airframes/airframe_reference.html) and fly drones with PX4. See the [forum and chat](https://docs.px4.io/main/en/#getting-help) if you need help!
+The main runtime parameters are:
 
+```text
+CST_POS_CTRL_EN       0/1 enable flag for custom position control
+CST_POS_CTRL_TYP      0 none, 1 DFBC, 2 MPC, 3 CMPC, 4 PX4_DEFAULT
+CST_INDI_GAIN         gain for INDI rate-setpoint correction
+```
 
-## Changing Code and Contributing
+The custom controllers consume `multi_trajectory_setpoint` and publish body-rate
+setpoints through the Offboard path. `PX4_DEFAULT` forwards the first trajectory
+sample as a normal PX4 `trajectory_setpoint`.
 
-This [Developer Guide](https://docs.px4.io/main/en/development/development.html) is for software developers who want to modify the flight stack and middleware (e.g. to add new flight modes), hardware integrators who want to support new flight controller boards and peripherals, and anyone who wants to get PX4 working on a new (unsupported) airframe/vehicle.
+Additional tuning parameters are defined in the custom controller libraries:
 
-Developers should read the [Guide for Contributions](https://docs.px4.io/main/en/contribute/).
-See the [forum and chat](https://docs.px4.io/main/en/#getting-help) if you need help!
+```text
+DFBC_*                DFBC gains and thrust/tilt limits
+MPC_*                 position MPC weights and thrust/tilt limits
+CMPC_*                CMPC weight bounds and scheduling parameters
+MPC_ATT_*             attitude MPC weights
+```
 
+## Basic SITL Usage
 
-## Weekly Dev Call
+Clone with submodules:
 
-The PX4 Dev Team syncs up on a [weekly dev call](https://docs.px4.io/main/en/contribute/).
+```sh
+git clone --recursive <this-repository-url>
+cd PX4-Autopilot
+```
 
-> **Note** The dev call is open to all interested developers (not just the core dev team). This is a great opportunity to meet the team and contribute to the ongoing development of the platform. It includes a QA session for newcomers. All regular calls are listed in the [Dronecode calendar](https://www.dronecode.org/calendar/).
+Build the tested target:
 
+```sh
+make px4_sitl_default
+```
 
-## Maintenance Team
+The SITL board config enables:
 
-See the latest list of maintainers on [MAINTAINERS](MAINTAINERS.md) file at the root of the project.
+```text
+CONFIG_MODULES_CUSTOM_POS_CONTROL=y
+CONFIG_MODULES_TRAJECTORY_READER=y
+CONFIG_MODULES_TRACKING_LOGGER=y
+```
 
-For the latest stats on contributors please see the latest stats for the Dronecode ecosystem in our project dashboard under [LFX Insights](https://insights.lfx.linuxfoundation.org/foundation/dronecode). For information on how to update your profile and affiliations please see the following support link on how to [Complete Your LFX Profile](https://docs.linuxfoundation.org/lfx/my-profile/complete-your-lfx-profile). Dronecode publishes a yearly snapshot of contributions and achievements on its [website under the Reports section](https://dronecode.org).
+Example PX4 shell commands:
 
-## Supported Hardware
+```sh
+custom_pos_control start
+custom_pos_control enable
+custom_pos_control set mpc        # none | dfbc | mpc | cmpc | px4_default
 
-For the most up to date information, please visit [PX4 User Guide > Autopilot Hardware](https://docs.px4.io/main/en/flight_controller/).
+trajectory_reader start
+trajectory_reader set_traj_id 4
+trajectory_reader set_mode trajectory
 
-## Project Governance
+tracking_logger start
+```
 
-The PX4 Autopilot project including all of its trademarks is hosted under [Dronecode](https://www.dronecode.org/), part of the Linux Foundation.
+Trajectory files are expected under the PX4 storage directory as:
 
-<a href="https://www.dronecode.org/" style="padding:20px" ><img src="https://dronecode.org/wp-content/uploads/sites/24/2020/08/dronecode_logo_default-1.png" alt="Dronecode Logo" width="110px"/></a>
-<div style="padding:10px">&nbsp;</div>
+```text
+trajectories/id_<number>.traj
+```
+
+## Tested Targets
+
+This clean branch claims SITL support only:
+
+```sh
+make px4_sitl_default
+```
+
+Hardware board configs are intentionally not claimed in this public branch until
+they are rebuilt and flight-safety reviewed separately.
+
+## Safety Notes
+
+- This code can command body rates and thrust through Offboard control.
+- Validate controller behavior, estimator reset handling, actuator limits, and
+  failsafe behavior in simulation before hardware tests.
+- The modified hover-thrust estimator default `HTE_THR_RANGE` is part of the
+  experimental tuning state and should be reviewed for each vehicle.
+
+## Licensing
+
+PX4-Autopilot is distributed under the BSD 3-Clause license. The new controller
+and module code in this fork is also marked BSD 3-Clause unless otherwise noted.
+
+The TinyMPC-derived embedded solver code is marked MIT and is documented in
+`THIRD_PARTY_LICENSES.md`.
+
+Do not use the PX4 name or marks to imply endorsement of this fork.

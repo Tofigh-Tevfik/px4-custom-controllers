@@ -1,0 +1,506 @@
+/****************************************************************************
+ *
+ *   Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
+ *
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ ****************************************************************************/
+
+// mpc_pos_controller.cpp
+// source of header mpc_pos_controller.hpp
+// Assumes PX4 NED frame:
+//  - position.z positive down
+//  - gravity +Z
+//  - thrust acts in -Z body
+
+#include "mpc_pos_controller.hpp"
+#include <lib/mathlib/mathlib.h>
+#include <drivers/drv_hrt.h>
+#include <px4_platform_common/log.h>
+#include <tinympc/tiny_api.hpp>
+#include <tinympc/tiny_data.hpp>
+
+namespace
+{
+constexpr float k_default_q_weights[TINYMPC_NX] = {
+    100.f, 100.f, 150.f,
+    100.f, 100.f, 150.f
+};
+constexpr float k_default_r_weights[TINYMPC_NU] = {
+    30.f, 30.f, 30.f
+};
+
+inline float sanitize_weight(const float value, const float fallback)
+{
+    return (PX4_ISFINITE(value) && value >= 0.f) ? value : fallback;
+}
+} // namespace
+
+MPCPositionController::MPCPositionController(ModuleParams *parent) :
+    ModuleParams(parent)
+{
+    // forcing parameter update on first run
+    parametersUpdate();
+    _last_valid_ref_time = hrt_absolute_time();
+}
+
+bool MPCPositionController::ensureSolverInitialized()
+{
+    if (_solver_initialized) {
+        return true;
+    }
+
+    if (_solver_init_attempted) {
+        return false;
+    }
+
+    _solver_init_attempted = true;
+    _solver_initialized = (tiny_initialize_runtime_defaults() == 0);
+
+    if (!_solver_initialized) {
+        PX4_ERR("TinyMPC runtime initialization failed");
+    } else {
+        // applyCostWeights();
+    }
+
+    return _solver_initialized;
+}
+
+void MPCPositionController::applyCostWeights()
+{
+    if (!_weights_dirty) {
+        return;
+    }
+
+    if (!tiny_solver.work || !tiny_solver.cache) {
+        return;
+    }
+
+    tiny_solver.work->Q = _q_weights;
+    tiny_solver.work->R = _r_weights;
+
+    const tiny_MatrixNxNx Q = matrix::diag<tinytype, TINYMPC_NX>(_q_weights);
+    const tiny_MatrixNuNu R = matrix::diag<tinytype, TINYMPC_NU>(_r_weights);
+
+    const int ret = tiny_precompute_and_set_cache(tiny_solver.cache,
+                        tiny_solver.work->Adyn,
+                        tiny_solver.work->Bdyn,
+                        Q,
+                        R,
+                        tiny_solver.work->nx,
+                        tiny_solver.work->nu,
+                        tiny_solver.cache->rho,
+                        0);
+
+    if (ret != 0) {
+        PX4_ERR("TinyMPC cache update failed (%d)", ret);
+        return;
+    }
+
+    if (tiny_solver.settings && tiny_solver.settings->adaptive_rho) {
+        tiny_initialize_sensitivity_matrices(&tiny_solver);
+    }
+
+    _weights_dirty = false;
+}
+
+void MPCPositionController::parametersUpdate() {
+
+    ModuleParams::updateParams();
+
+    _min_thrust  = _param_mpc_min_thr.get();
+    _max_thrust  = _param_mpc_max_thr.get();
+
+    _max_tilt = _param_mpc_max_tilt.get();
+    _thrust_xy_margin = _param_mpc_thr_xy_marg.get();
+
+    _tilt_limit_slew_rate.setSlewRate(0.2f);
+
+    _gain_vel_i(0) = _param_mpc_xy_vel_i_acc.get();
+    _gain_vel_i(1) = _param_mpc_xy_vel_i_acc.get();
+    _gain_vel_i(2) = _param_mpc_z_vel_i_acc.get();
+
+    const float vel_p_xy = _param_mpc_xy_vel_p_acc.get();
+    _arw_gain = (PX4_ISFINITE(vel_p_xy) && vel_p_xy > 1e-3f) ? (2.f / vel_p_xy) : 0.f;
+
+    _q_weights(0) = sanitize_weight(_param_mpc_q_x.get(), k_default_q_weights[0]);
+    _q_weights(1) = sanitize_weight(_param_mpc_q_y.get(), k_default_q_weights[1]);
+    _q_weights(2) = sanitize_weight(_param_mpc_q_z.get(), k_default_q_weights[2]);
+    _q_weights(3) = sanitize_weight(_param_mpc_q_vx.get(), k_default_q_weights[3]);
+    _q_weights(4) = sanitize_weight(_param_mpc_q_vy.get(), k_default_q_weights[4]);
+    _q_weights(5) = sanitize_weight(_param_mpc_q_vz.get(), k_default_q_weights[5]);
+
+    _r_weights(0) = sanitize_weight(_param_mpc_r_ax.get(), k_default_r_weights[0]);
+    _r_weights(1) = sanitize_weight(_param_mpc_r_ay.get(), k_default_r_weights[1]);
+    _r_weights(2) = sanitize_weight(_param_mpc_r_az.get(), k_default_r_weights[2]);
+
+    _weights_dirty = true;
+    // applyCostWeights();
+
+}
+
+void MPCPositionController::computeSetpoints(
+    const vehicle_local_position_s& local_pos,
+    const multi_trajectory_setpoint_s& multi_ref,
+    vehicle_attitude_setpoint_s& att_sp
+)
+{
+    if (!ensureSolverInitialized()) {
+        return;
+    }
+
+    // applyCostWeights();
+
+    // extracting current position and velocity from odometry uORB topic
+    if (!tiny_solver.work || !tiny_solver.solution || !tiny_solver.cache || !tiny_solver.settings) {
+        PX4_ERR("tinympc solver pointers are invalid");
+        return;
+    }
+
+    if (!PX4_ISFINITE(local_pos.x) || !PX4_ISFINITE(local_pos.y) || !PX4_ISFINITE(local_pos.z) ||
+        !PX4_ISFINITE(local_pos.vx) || !PX4_ISFINITE(local_pos.vy) || !PX4_ISFINITE(local_pos.vz)) {
+        return;
+    }
+
+    tiny_VectorNx x0(TINYMPC_NX);
+    x0(0) = local_pos.x;
+    x0(1) = local_pos.y;
+    x0(2) = local_pos.z;
+    x0(3) = local_pos.vx;
+    x0(4) = local_pos.vy;
+    x0(5) = local_pos.vz;
+
+    if (tiny_set_x0(&tiny_solver, x0) != 0) {
+        return;
+    }
+
+    if (tiny_solver.settings->check_termination <= 0) {
+        tiny_solver.settings->check_termination = 1;
+    }
+
+    if (tiny_solver.settings->max_iter <= 0) {
+        tiny_solver.settings->max_iter = 50;
+    }
+
+    // if referenc is not valid or does not have enough length
+    // hover at current location
+    const hrt_abstime now = hrt_absolute_time();
+
+    bool ref_valid = multi_ref.valid && multi_ref.horizon_length >= 1;
+
+    // if hover thrust is not estimated return.
+    if (!_hover_thrust_valid) {
+        return;
+    }
+
+    // if reference is not valid and a valid one is not sent within 200_ms -> hover
+    // update ref validity
+    if (ref_valid) {
+        _last_valid_ref_time = now;
+    }
+
+    const bool timeout = (now - _last_valid_ref_time) > REF_TIMEOUT_US;
+    _hover_fallback_active = timeout;
+
+    // latch hover on entry
+    if (_hover_fallback_active && !_was_hover_active) {
+        _hover_position = matrix::Vector3f(local_pos.x,
+                                           local_pos.y,
+                                           local_pos.z);
+        _hover_yaw = local_pos.heading;
+    }
+
+    _was_hover_active = _hover_fallback_active;
+
+
+    matrix::Vector3f a_ref;
+    matrix::Vector3f v_ref;
+    float psi_ref;
+    float psidot_ref;
+
+    setMPCSetpoints(local_pos, multi_ref, psi_ref, psidot_ref, a_ref, v_ref);
+
+    // solve tinyMPC
+    // const hrt_abstime solve_start = hrt_absolute_time();
+    const int exitflag = tiny_solve(&tiny_solver);
+    // const hrt_abstime solve_time_us = hrt_absolute_time() - solve_start;
+    (void)exitflag;
+
+    // static hrt_abstime last_log_time{0};
+    // if (last_log_time == 0 || hrt_elapsed_time(&last_log_time) >= 1000000) {
+    //     const int iter = tiny_solver.work ? tiny_solver.work->iter : -1;
+    //     PX4_INFO("pos_mpc: iter=%d solve_time_us=%llu",
+    //              iter, static_cast<unsigned long long>(solve_time_us));
+    //     last_log_time = hrt_absolute_time();
+    // }
+
+    matrix::Vector3f a_des;
+    if (tiny_solver.work &&
+        PX4_ISFINITE(static_cast<float>(tiny_solver.work->u(0, 0))) &&
+        PX4_ISFINITE(static_cast<float>(tiny_solver.work->u(1, 0))) &&
+        PX4_ISFINITE(static_cast<float>(tiny_solver.work->u(2, 0)))) {
+        a_des(0) = static_cast<float>(tiny_solver.work->u(0, 0));
+        a_des(1) = static_cast<float>(tiny_solver.work->u(1, 0));
+        a_des(2) = static_cast<float>(tiny_solver.work->u(2, 0));
+    } else {
+        return;
+    }
+
+    if (PX4_ISFINITE(a_ref(0)) &&
+        PX4_ISFINITE(a_ref(1)) &&
+        PX4_ISFINITE(a_ref(2))) {
+
+        a_des += a_ref;
+    }
+
+    _acc_sp = a_des;
+
+    float dt_s = (PX4_ISFINITE(_dt_s_accum) && _dt_s_accum > 0.f) ? _dt_s_accum :
+                 ((PX4_ISFINITE(_dt_s) && _dt_s > 0.f) ? _dt_s : 0.01f);
+    _dt_s_accum = 0.f;
+    const float max_tilt_rad_target = _max_tilt * M_PI_F / 180.0f;
+
+    if (!_tilt_limit_slew_initialized) {
+        _tilt_limit_slew_rate.setForcedValue(max_tilt_rad_target);
+        _tilt_limit_slew_initialized = true;
+    }
+
+    const float max_tilt_rad = _tilt_limit_slew_rate.update(max_tilt_rad_target, dt_s);
+
+    // 1. clamping vertical accel to prevent flip
+    const float min_vertical_accel = _min_thrust * _gravity;
+    const float max_a_des_z = _gravity - min_vertical_accel; // NED frame (Down-positive gravity)
+    a_des(2) = fminf(a_des(2), max_a_des_z);
+
+    // Thrust vector
+    matrix::Vector3f T_vec = (a_des - _g_vec);
+
+    // 2. limit tilt
+    const float tan_max_tilt = tanf(max_tilt_rad);
+    const float T_h = sqrtf(T_vec(0) * T_vec(0) + T_vec(1) * T_vec(1));
+    const float T_z = T_vec(2);
+    if (T_h > -T_z * tan_max_tilt) {
+        const float T_h_limited = -T_z * tan_max_tilt;
+        if (T_h > 1e-8f) {
+            const float scale = T_h_limited / T_h;
+            T_vec(0) *= scale;
+            T_vec(1) *= scale;
+        }
+    }
+
+    float T_mag = T_vec.norm();
+    T_mag = fmaxf(T_mag, 1e-6f); // prevent division by 0
+
+    // 3. enforce minimum thrust
+    const float min_T_mag = _gravity * _min_thrust;
+    if (T_mag < min_T_mag) {
+        const float scale = min_T_mag / T_mag;
+        T_vec *= scale;
+        T_mag = min_T_mag;
+    }
+
+    // 4. vertical-priority thrust allocation with XY margin and max thrust
+    const float max_T_mag = _gravity * _max_thrust;
+    const float xy_margin = fmaxf(_thrust_xy_margin, 0.f) * _gravity;
+    const matrix::Vector2f T_xy(T_vec(0), T_vec(1));
+    const float T_xy_norm = T_xy.norm();
+    const float allocated_xy = fminf(T_xy_norm, xy_margin);
+
+    float thrust_z_max_sq = max_T_mag * max_T_mag - allocated_xy * allocated_xy;
+    if (thrust_z_max_sq < 0.f) {
+        thrust_z_max_sq = 0.f;
+    }
+
+    const float T_z_max = -sqrtf(thrust_z_max_sq);
+    if (T_vec(2) < T_z_max) {
+        T_vec(2) = T_z_max;
+    }
+
+    float thrust_max_xy_sq = max_T_mag * max_T_mag - T_vec(2) * T_vec(2);
+    if (thrust_max_xy_sq < 0.f) {
+        thrust_max_xy_sq = 0.f;
+    }
+
+    const float thrust_max_xy = sqrtf(thrust_max_xy_sq);
+    if (T_xy_norm > thrust_max_xy && T_xy_norm > 1e-6f) {
+        const float scale = thrust_max_xy / T_xy_norm;
+        T_vec(0) *= scale;
+        T_vec(1) *= scale;
+    }
+
+    T_mag = fmaxf(T_vec.norm(), 1e-6f);
+
+    // desired body z axis
+    matrix::Vector3f z_b_des = -T_vec / T_mag;
+    // desired body y axis
+    matrix::Vector3f x_c_des(cosf(psi_ref), sinf(psi_ref), 0.f);
+    matrix::Vector3f y_b_des = z_b_des.cross(x_c_des);
+
+    // if x_c_des becomes paraller with z_b_des
+    // then we have singularity
+    // to avoid
+    if (y_b_des.norm_squared() < 1e-6f) {
+        y_b_des = matrix::Vector3f(0.f, 1.f, 0.f);
+    }
+    y_b_des.normalize();
+    // desired body x axis
+    matrix::Vector3f x_b_des = y_b_des.cross(z_b_des);
+    // desired rotation matrix
+    matrix::Matrix3f R_des;
+    R_des.setCol(0, x_b_des);
+    R_des.setCol(1, y_b_des);
+    R_des.setCol(2, z_b_des);
+
+    matrix::Quatf q_des(R_des);
+
+    // setpoints
+    att_sp = {}; // zeroing the struct
+    att_sp.timestamp = now;
+
+    // assigning quaternions
+    q_des.copyTo(att_sp.q_d);
+
+    // assigining yaw speed
+    att_sp.yaw_sp_move_rate = psidot_ref;
+    // assigning thrust
+    const float thrust_norm = T_mag / _gravity;
+    float thrust_cmd = - thrust_norm * _hover_thrust; // NED frame: thrust_body[2] negative = upward thrust
+    att_sp.thrust_body[0] = 0.f;
+    att_sp.thrust_body[1] = 0.f;
+    att_sp.thrust_body[2] = thrust_cmd;
+}
+
+void MPCPositionController::setHoverThrust(float hover_thrust)
+{
+    const float new_hover_thrust = math::constrain(hover_thrust, 0.1f, 0.9f);
+
+    _hover_thrust = new_hover_thrust;
+    _hover_thrust_valid = true;
+}
+
+void MPCPositionController::setDt(const float dt)
+{
+    if (PX4_ISFINITE(dt)) {
+        const float dt_c = math::constrain(dt, 0.001f, 0.05f);
+        _dt_s = dt_c;
+        _dt_s_accum = math::constrain(_dt_s_accum + dt_c, 0.0f, 0.5f);
+    }
+}
+
+void MPCPositionController::setMPCSetpoints(const vehicle_local_position_s &local_pos,
+                                            const multi_trajectory_setpoint_s& multi_ref,
+                                            float& psi,
+                                            float& psidot,
+                                            matrix::Vector3f &a_ff,
+                                            matrix::Vector3f &v_ref) {
+    tiny_MatrixNxNh Xref{};
+    const matrix::Vector3f hold_position = _hover_fallback_active ?
+                                            _hover_position :
+                                            matrix::Vector3f(local_pos.x, local_pos.y, local_pos.z);
+    const float hold_yaw = PX4_ISFINITE(local_pos.heading) ? local_pos.heading : _hover_yaw;
+
+    auto set_hold_reference = [&]() {
+        for (uint8_t k = 0; k < horizon; k++) {
+            Xref(0, k) = hold_position(0);
+            Xref(1, k) = hold_position(1);
+            Xref(2, k) = hold_position(2);
+            Xref(3, k) = HOVER_VEL;
+            Xref(4, k) = HOVER_VEL;
+            Xref(5, k) = HOVER_VEL;
+        }
+
+        psi = hold_yaw;
+        psidot = HOVER_YAW_RATE;
+        a_ff = matrix::Vector3f(HOVER_ACCEL, HOVER_ACCEL, HOVER_ACCEL);
+        v_ref = matrix::Vector3f(HOVER_VEL, HOVER_VEL, HOVER_VEL);
+    };
+
+    if (_hover_fallback_active || !multi_ref.valid || multi_ref.horizon_length < 1) {
+        set_hold_reference();
+        tiny_set_x_ref(&tiny_solver, Xref);
+        return;
+    }
+
+    const uint8_t Nref = math::min(multi_ref.horizon_length, horizon);
+    uint8_t valid_count = 0;
+
+    // Fill finite states only.
+    for (uint8_t k = 0; k < Nref; k++) {
+        const float px = multi_ref.position_x[k];
+        const float py = multi_ref.position_y[k];
+        const float pz = multi_ref.position_z[k];
+        const float vx = multi_ref.velocity_x[k];
+        const float vy = multi_ref.velocity_y[k];
+        const float vz = multi_ref.velocity_z[k];
+
+        if (!PX4_ISFINITE(px) || !PX4_ISFINITE(py) || !PX4_ISFINITE(pz) ||
+            !PX4_ISFINITE(vx) || !PX4_ISFINITE(vy) || !PX4_ISFINITE(vz)) {
+            break;
+        }
+
+        Xref(0, k) = px;
+        Xref(1, k) = py;
+        Xref(2, k) = pz;
+        Xref(3, k) = vx;
+        Xref(4, k) = vy;
+        Xref(5, k) = vz;
+        valid_count++;
+    }
+
+    if (valid_count == 0) {
+        set_hold_reference();
+        tiny_set_x_ref(&tiny_solver, Xref);
+        return;
+    }
+
+    // Padding with last valid state.
+    for (uint8_t k = valid_count; k < horizon; k++) {
+        Xref.col(k) = Xref.col(valid_count - 1);
+    }
+
+    // If the whole horizon is effectively a fixed point (typical at trajectory EOF),
+    // force zero velocity/accel feedforward to prevent drift from stale terminal samples.
+    bool fixed_point_horizon = true;
+    constexpr float pos_eps = 0.02f; // 2 cm
+
+    for (uint8_t k = 1; k < valid_count; k++) {
+        if (fabsf(Xref(0, k) - Xref(0, 0)) > pos_eps ||
+            fabsf(Xref(1, k) - Xref(1, 0)) > pos_eps ||
+            fabsf(Xref(2, k) - Xref(2, 0)) > pos_eps) {
+            fixed_point_horizon = false;
+            break;
+        }
+    }
+
+    if (fixed_point_horizon) {
+        for (uint8_t k = 0; k < horizon; k++) {
+            Xref(3, k) = 0.f;
+            Xref(4, k) = 0.f;
+            Xref(5, k) = 0.f;
+        }
+    }
+
+    psi = PX4_ISFINITE(multi_ref.yaw[0]) ? multi_ref.yaw[0] : hold_yaw;
+    psidot = fixed_point_horizon ? 0.f : (PX4_ISFINITE(multi_ref.yawspeed[0]) ? multi_ref.yawspeed[0] : 0.f);
+
+    if (fixed_point_horizon ||
+        !PX4_ISFINITE(multi_ref.accel_x[0]) ||
+        !PX4_ISFINITE(multi_ref.accel_y[0]) ||
+        !PX4_ISFINITE(multi_ref.accel_z[0])) {
+        a_ff = matrix::Vector3f(0.f, 0.f, 0.f);
+
+    } else {
+        a_ff = matrix::Vector3f(multi_ref.accel_x[0], multi_ref.accel_y[0], multi_ref.accel_z[0]);
+    }
+
+    if (fixed_point_horizon ||
+        !PX4_ISFINITE(multi_ref.velocity_x[0]) ||
+        !PX4_ISFINITE(multi_ref.velocity_y[0]) ||
+        !PX4_ISFINITE(multi_ref.velocity_z[0])) {
+        v_ref = matrix::Vector3f(0.f, 0.f, 0.f);
+    } else {
+        v_ref = matrix::Vector3f(multi_ref.velocity_x[0], multi_ref.velocity_y[0], multi_ref.velocity_z[0]);
+    }
+
+    tiny_set_x_ref(&tiny_solver, Xref);
+}

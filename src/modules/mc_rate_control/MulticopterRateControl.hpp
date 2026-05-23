@@ -51,6 +51,7 @@
 #include <uORB/topics/battery_status.h>
 #include <uORB/topics/control_allocator_status.h>
 #include <uORB/topics/manual_control_setpoint.h>
+#include <uORB/topics/offboard_control_mode.h>
 #include <uORB/topics/parameter_update.h>
 #include <uORB/topics/rate_ctrl_status.h>
 #include <uORB/topics/vehicle_angular_velocity.h>
@@ -90,11 +91,18 @@ private:
 
 	void updateActuatorControlsStatus(const vehicle_torque_setpoint_s &vehicle_torque_setpoint, float dt);
 
+	static constexpr hrt_abstime INDI_OFFBOARD_TIMEOUT{100_ms};
+
+	bool indiEnabled() const;
+	void applyIndiRateCorrection(const matrix::Vector3f &rates, const matrix::Vector3f &angular_accel, float dt);
+	void clampIndiRates(matrix::Vector3f &rates) const;
+
 	RateControl _rate_control; ///< class for rate control calculations
 
 	uORB::Subscription _battery_status_sub{ORB_ID(battery_status)};
 	uORB::Subscription _control_allocator_status_sub{ORB_ID(control_allocator_status)};
 	uORB::Subscription _manual_control_setpoint_sub{ORB_ID(manual_control_setpoint)};
+	uORB::Subscription _offboard_control_mode_sub{ORB_ID(offboard_control_mode)};
 	uORB::Subscription _vehicle_control_mode_sub{ORB_ID(vehicle_control_mode)};
 	uORB::Subscription _vehicle_land_detected_sub{ORB_ID(vehicle_land_detected)};
 	uORB::Subscription _vehicle_rates_setpoint_sub{ORB_ID(vehicle_rates_setpoint)};
@@ -111,6 +119,7 @@ private:
 	uORB::Publication<vehicle_torque_setpoint_s>	_vehicle_torque_setpoint_pub;
 
 	vehicle_control_mode_s	_vehicle_control_mode{};
+	offboard_control_mode_s	_offboard_control_mode{};
 	vehicle_status_s	_vehicle_status{};
 
 	bool _landed{true};
@@ -123,6 +132,12 @@ private:
 	// keep setpoint values between updates
 	matrix::Vector3f _acro_rate_max;		/**< max attitude rates in acro mode */
 	matrix::Vector3f _rates_setpoint{};
+
+	matrix::Vector3f _indi_rate_p{};
+	matrix::Vector3f _indi_rate_limit{};
+	float _indi_gain{0.f};
+	matrix::Vector3f _indi_rates_prev{};
+	bool _indi_rates_prev_valid{false};
 
 	float _battery_status_scale{0.0f};
 	matrix::Vector3f _thrust_setpoint{};
@@ -163,6 +178,14 @@ private:
 		(ParamFloat<px4::params::MC_ACRO_SUPEXPO>) _param_mc_acro_supexpo,		/**< superexpo stick curve shape (roll & pitch) */
 		(ParamFloat<px4::params::MC_ACRO_SUPEXPOY>) _param_mc_acro_supexpoy,		/**< superexpo stick curve shape (yaw) */
 
-		(ParamBool<px4::params::MC_BAT_SCALE_EN>) _param_mc_bat_scale_en
+		(ParamBool<px4::params::MC_BAT_SCALE_EN>) _param_mc_bat_scale_en,
+
+		(ParamInt<px4::params::CST_POS_CTRL_EN>) _param_cst_pos_ctrl_en,
+		(ParamInt<px4::params::CST_POS_CTRL_TYP>) _param_cst_pos_ctrl_typ,
+		(ParamFloat<px4::params::CST_INDI_GAIN>) _param_cst_indi_gain,
+
+		(ParamFloat<px4::params::MC_ROLLRATE_MAX>) _param_mc_rollrate_max,
+		(ParamFloat<px4::params::MC_PITCHRATE_MAX>) _param_mc_pitchrate_max,
+		(ParamFloat<px4::params::MC_YAWRATE_MAX>) _param_mc_yawrate_max
 	)
 };

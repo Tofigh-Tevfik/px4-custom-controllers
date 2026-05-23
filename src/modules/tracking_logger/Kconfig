@@ -1,0 +1,9 @@
+# Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+menuconfig MODULES_TRACKING_LOGGER
+    bool "Custom Tracking Logger"
+    default n
+    ---help---
+        Low-priority CSV logger for trajectory tracking samples.

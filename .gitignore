@@ -109,3 +109,19 @@ src/systemcmds/topic_listener/listener_generated.cpp
 # colcon
 log/
 keys/
+# ignore
+Tools/setup/*.tar.xz
+Tools/setup/*.tar.xz.*
+
+# Research-fork local artifacts
+*.ulg
+session_*.csv
+tracking_logs/
+.codex/
+.codex_cleanup_archive/
+.vscode/
+latex/
+Tools/optimization/results/
+Tools/optimization/plan_runs/
+Tools/optimization/worker_logs/
+Tools/optimization/eval_traces/

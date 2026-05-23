@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -24,9 +25,42 @@ class Matrix
 	Type _data[M][N] {};
 
 public:
+	class CommaInitializer
+	{
+	public:
+		CommaInitializer(Matrix<Type, M, N> &matrix, Type value) : _matrix(matrix), _idx(1)
+		{
+			_matrix(0, 0) = value;
+		}
+
+		CommaInitializer &operator,(Type value)
+		{
+			assert(_idx < M * N);
+			_matrix(_idx / N, _idx % N) = value;
+			++_idx;
+			return *this;
+		}
+
+		Matrix<Type, M, N> finished()
+		{
+			assert(_idx == M * N);
+			return _matrix;
+		}
+
+	private:
+		Matrix<Type, M, N> &_matrix;
+		size_t _idx;
+	};
+
 
 	// Constructors
 	Matrix() = default;
+
+	explicit Matrix(size_t rows, size_t cols)
+	{
+		assert(rows == M);
+		assert(cols == N);
+	}
 
 	explicit Matrix(const Type data_[M * N])
 	{
@@ -108,6 +142,21 @@ public:
 		assert(j < N);
 
 		return _data[i][j];
+	}
+
+	inline constexpr size_t rows() const
+	{
+		return M;
+	}
+
+	inline constexpr size_t cols() const
+	{
+		return N;
+	}
+
+	inline CommaInitializer operator<<(Type value)
+	{
+		return CommaInitializer(*this, value);
 	}
 
 	Matrix<Type, M, N> &operator=(const Matrix<Type, M, N> &other)

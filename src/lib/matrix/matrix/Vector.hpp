@@ -21,6 +21,21 @@ public:
 
 	Vector() = default;
 
+	explicit Vector(size_t rows)
+	{
+		assert(rows == M);
+	}
+
+	template<size_t N>
+	Vector(const Type (&list)[N])
+	{
+		static_assert(N >= M, "Vector initializer array size mismatch");
+
+		for (size_t i = 0; i < M; ++i) {
+			(*this)(i) = list[i];
+		}
+	}
+
 	Vector(const MatrixM1 &other) :
 		MatrixM1(other)
 	{

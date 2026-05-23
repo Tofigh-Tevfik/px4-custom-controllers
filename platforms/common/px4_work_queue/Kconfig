@@ -18,6 +18,34 @@ config WQ_RATE_CTRL_PRIORITY
 	help
 	  Sets the relative priority for the rate_ctrl work queue.
 
+config WQ_CUSTOM_POS_CTRL_STACKSIZE
+	int "Stack size for wq:custom_pos_control"
+	default 20000
+	range 1000 20000
+	help
+	  Sets the stack size in bytes for the custom_pos_control work queue.
+
+config WQ_CUSTOM_POS_CTRL_PRIORITY
+	int "Relative priority for wq:custom_pos_control"
+	default -15
+	range -255 0
+	help
+	  Sets the relative priority for the custom_pos_control work queue.
+
+config WQ_TRAJECTORY_READER_STACKSIZE
+	int "Stack size for wq:trajectory_reader"
+	default 6000
+	range 1000 20000
+	help
+	  Sets the stack size in bytes for the trajectory_reader work queue.
+
+config WQ_TRAJECTORY_READER_PRIORITY
+	int "Relative priority for wq:trajectory_reader"
+	default -20
+	range -255 0
+	help
+	  Sets the relative priority for the trajectory_reader work queue.
+
 menu "SPI Bus Work Queues"
 
 config WQ_SPI_STACKSIZE

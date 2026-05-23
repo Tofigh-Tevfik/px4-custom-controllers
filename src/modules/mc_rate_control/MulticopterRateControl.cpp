@@ -97,6 +97,84 @@ MulticopterRateControl::parameters_updated()
 				  radians(_param_mc_acro_y_max.get()));
 
 	_output_lpf_yaw.setCutoffFreq(_param_mc_yaw_tq_cutoff.get());
+
+	_indi_rate_p = rate_k.emult(Vector3f(_param_mc_rollrate_p.get(), _param_mc_pitchrate_p.get(), _param_mc_yawrate_p.get()));
+	_indi_rate_limit(0) = radians(_param_mc_rollrate_max.get());
+	_indi_rate_limit(1) = radians(_param_mc_pitchrate_max.get());
+	_indi_rate_limit(2) = radians(_param_mc_yawrate_max.get());
+	_indi_gain = math::constrain(_param_cst_indi_gain.get(), 0.f, 5.f);
+}
+
+bool
+MulticopterRateControl::indiEnabled() const
+{
+	if (_param_cst_pos_ctrl_en.get() == 0) {
+		return false;
+	}
+	const int ctrl_typ = _param_cst_pos_ctrl_typ.get();
+	if (ctrl_typ != 1 && ctrl_typ != 2 && ctrl_typ != 3) {
+		return false;
+	}
+	if (!_offboard_control_mode.body_rate) {
+		return false;
+	}
+	if (_offboard_control_mode.timestamp == 0 ||
+		hrt_elapsed_time(&_offboard_control_mode.timestamp) > INDI_OFFBOARD_TIMEOUT) {
+		return false;
+	}
+	return true;
+}
+
+void
+MulticopterRateControl::clampIndiRates(matrix::Vector3f &rates) const
+{
+	for (int axis = 0; axis < 3; axis++) {
+		const float limit = _indi_rate_limit(axis);
+		if (PX4_ISFINITE(limit) && limit > 0.f) {
+			rates(axis) = math::constrain(rates(axis), -limit, limit);
+		}
+	}
+}
+
+void
+MulticopterRateControl::applyIndiRateCorrection(const Vector3f &rates, const Vector3f &angular_accel, float dt)
+{
+	if (!indiEnabled() || _indi_gain <= 0.f) {
+		_indi_rates_prev_valid = false;
+		return;
+	}
+
+	const Vector3f w_nom = _rates_setpoint;
+	if (!w_nom.isAllFinite()) {
+		_indi_rates_prev_valid = false;
+		return;
+	}
+
+	Vector3f w_dot_meas{};
+	const bool w_dot_valid = angular_accel.isAllFinite();
+
+	if (w_dot_valid) {
+		w_dot_meas = angular_accel;
+	} else if (_indi_rates_prev_valid && dt > 1e-6f) {
+		w_dot_meas = (rates - _indi_rates_prev) / dt;
+	} else {
+		_indi_rates_prev = rates;
+		_indi_rates_prev_valid = true;
+		return;
+	}
+
+	_indi_rates_prev = rates;
+	_indi_rates_prev_valid = true;
+
+	const Vector3f w_dot_des = _indi_rate_p.emult(w_nom - rates);
+	Vector3f w_cmd = w_nom + (w_dot_des - w_dot_meas) * (dt * _indi_gain);
+
+	if (!w_cmd.isAllFinite()) {
+		return;
+	}
+
+	clampIndiRates(w_cmd);
+	_rates_setpoint = w_cmd;
 }
 
 void
@@ -147,6 +225,7 @@ MulticopterRateControl::Run()
 		}
 
 		_vehicle_status_sub.update(&_vehicle_status);
+		_offboard_control_mode_sub.update(&_offboard_control_mode);
 
 		// use rates setpoint topic
 		vehicle_rates_setpoint_s vehicle_rates_setpoint{};
@@ -187,6 +266,8 @@ MulticopterRateControl::Run()
 
 		// run the rate controller
 		if (_vehicle_control_mode.flag_control_rates_enabled) {
+
+			applyIndiRateCorrection(rates, angular_accel, dt);
 
 			// reset integral if disarmed
 			if (!_vehicle_control_mode.flag_armed || _vehicle_status.vehicle_type != vehicle_status_s::VEHICLE_TYPE_ROTARY_WING) {
