@@ -16,9 +16,9 @@ e0137fe7a7a1be179db7d04b8703ef77c71a656e
 ```
 
 Only the controller-related source changes, uORB messages, work-queue wiring,
-SITL board config, and intended trajectory files are included in this branch.
-Flight logs, generated result archives, local editor files, manuscript files,
-and private traces are intentionally excluded.
+SITL/CubeOrange board config, and intended trajectory files are included in
+this branch. Flight logs, generated result archives, local editor files,
+manuscript files, and private traces are intentionally excluded.
 
 ## Added Components
 
@@ -57,7 +57,7 @@ CMPC_*                CMPC weight bounds and scheduling parameters
 MPC_ATT_*             attitude MPC weights
 ```
 
-## Basic SITL Usage
+## Build And Usage
 
 Clone with submodules:
 
@@ -66,19 +66,29 @@ git clone --recursive <this-repository-url>
 cd PX4-Autopilot
 ```
 
-Build the tested target:
+Build the tested SITL target:
 
 ```sh
 make px4_sitl_default
 ```
 
-The SITL board config enables:
+Build the tested CubePilot CubeOrange target:
+
+```sh
+make cubepilot_cubeorange_default
+```
+
+The SITL and CubeOrange board configs enable:
 
 ```text
 CONFIG_MODULES_CUSTOM_POS_CONTROL=y
 CONFIG_MODULES_TRAJECTORY_READER=y
 CONFIG_MODULES_TRACKING_LOGGER=y
 ```
+
+For CubeOrange, `CONFIG_MODULES_UXRCE_DDS_CLIENT` is disabled to keep the NuttX
+firmware image within the board flash limit after adding the custom controller
+modules. MAVLink-based offboard workflows remain available.
 
 Example PX4 shell commands:
 
@@ -102,14 +112,21 @@ trajectories/id_<number>.traj
 
 ## Tested Targets
 
-This clean branch claims SITL support only:
+This clean branch has been build-tested for:
 
 ```sh
 make px4_sitl_default
+make cubepilot_cubeorange_default
 ```
 
-Hardware board configs are intentionally not claimed in this public branch until
-they are rebuilt and flight-safety reviewed separately.
+The CubeOrange build produces:
+
+```text
+build/cubepilot_cubeorange_default/cubepilot_cubeorange_default.px4
+```
+
+The CubeOrange image built with 98.58% flash usage in the checked environment.
+Any additional modules should be reviewed against the board flash limit.
 
 ## Safety Notes
 
@@ -118,6 +135,22 @@ they are rebuilt and flight-safety reviewed separately.
   failsafe behavior in simulation before hardware tests.
 - The modified hover-thrust estimator default `HTE_THR_RANGE` is part of the
   experimental tuning state and should be reviewed for each vehicle.
+
+## Associated Paper
+
+This firmware accompanies the paper:
+
+```text
+Real-Time Onboard Deployment of Model Predictive Control and
+Differential-Flatness-Based Control for Quadrotor Tracking on
+Resource-Constrained PX4-Compatible Flight Controllers
+```
+
+Authors: Seyed Tofigh Hosseini Moghaddam, Erdem Arslan, and Melih Ersen.
+
+The paper PDF is not committed here by default. If a PDF is distributed with
+the repository, use an author-permitted preprint/manuscript version and keep
+publisher copyright constraints in mind.
 
 ## Licensing
 
