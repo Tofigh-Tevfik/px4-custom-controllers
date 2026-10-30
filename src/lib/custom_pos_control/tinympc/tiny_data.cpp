@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Portions derived from TinyMPC. See THIRD_PARTY_LICENSES.md.
- *
- * SPDX-License-Identifier: MIT
- *
- ****************************************************************************/
-
 /*
  * Runtime TinyMPC storage and defaults for PX4.
  *
@@ -72,6 +64,7 @@ void initialize_settings(TinySettings &settings)
 	settings.check_termination = 1;
 	settings.en_state_bound = 1;
 	settings.en_input_bound = 1;
+	settings.en_input_cone = 0;
 }
 
 void initialize_workspace(TinyWorkspace &work)
@@ -94,12 +87,12 @@ void initialize_workspace(TinyWorkspace &work)
 	work.y.setZero();
 
 	work.Q.setZero();
-	work.Q(0) = static_cast<tinytype>(100.0f);
-	work.Q(1) = static_cast<tinytype>(100.0f);
-	work.Q(2) = static_cast<tinytype>(150.0f);
-	work.Q(3) = static_cast<tinytype>(100.0f);
-	work.Q(4) = static_cast<tinytype>(100.0f);
-	work.Q(5) = static_cast<tinytype>(150.0f);
+	work.Q(0) = static_cast<tinytype>(90.4021f);
+	work.Q(1) = static_cast<tinytype>(90.4021f);
+	work.Q(2) = static_cast<tinytype>(90.4021f);
+	work.Q(3) = static_cast<tinytype>(0.0100f);
+	work.Q(4) = static_cast<tinytype>(0.0100f);
+	work.Q(5) = static_cast<tinytype>(0.0100f);
 
 	work.R.setZero();
 	work.R(0) = static_cast<tinytype>(30.0f);
@@ -147,6 +140,13 @@ void initialize_workspace(TinyWorkspace &work)
 	work.Xref.setZero();
 	work.Uref.setZero();
 	work.Qu.setZero();
+
+	work.a_off.setZero();
+	work.cone_mu = static_cast<tinytype>(1.0f);
+	work.cone_tmin = static_cast<tinytype>(0.5f * 9.80665f);
+	work.cone_fmax = static_cast<tinytype>(2.0f * 9.80665f);
+	work.cone_active_node0 = 0;
+	work.cone_active_nodes = 0;
 
 	work.primal_residual_state = static_cast<tinytype>(0.0f);
 	work.primal_residual_input = static_cast<tinytype>(0.0f);

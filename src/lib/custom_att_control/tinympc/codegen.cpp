@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Portions derived from TinyMPC. See THIRD_PARTY_LICENSES.md.
- *
- * SPDX-License-Identifier: MIT
- *
- ****************************************************************************/
-
 #include <stdio.h>
 #include <ctype.h>
 #include <time.h>
@@ -142,7 +134,7 @@ int codegen_data_header(const char* output_dir, int verbose) {
     data_hpp_f = fopen(data_hpp_fname, "w+");
     if (data_hpp_f == NULL)
         ERROR_MSG(EXIT_FAILURE, "Failed to open file %s", data_hpp_fname);
-
+    
     // Preamble
     time_t start_time;
     time(&start_time);
@@ -244,7 +236,7 @@ int codegen_data_source(TinySolver* solver, const char* output_dir, int verbose)
     // Only print sensitivity matrices if adaptive rho is enabled
     if (solver->settings->adaptive_rho) {
         fprintf(data_cpp_f, ",\t// C2\n"); // Add comma and comment for C2 if we have more matrices
-
+        
         // Add sensitivity matrices within the struct initialization
         fprintf(data_cpp_f, "\t(tinyMatrix(%d, %d) << ", nu, nx);
         print_matrix(data_cpp_f, solver->cache->dKinf_drho, nu * nx);
@@ -351,7 +343,7 @@ int codegen_data_source(TinySolver* solver, const char* output_dir, int verbose)
     fprintf(data_cpp_f, "\t(tinyMatrix(%d, %d) << ", nu, N-1);
     print_matrix(data_cpp_f, solver->work->u_max, nu * (N-1));
     fprintf(data_cpp_f, ").finished(),\t// u_max\n"); // u_max
-
+    
     fprintf(data_cpp_f, "\t(tinyMatrix(%d, %d) << ", nx, N);
     print_zeros(data_cpp_f, nx * N);
     fprintf(data_cpp_f, ").finished(),\t// Xref\n"); // Xref

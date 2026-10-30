@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Portions derived from TinyMPC. See THIRD_PARTY_LICENSES.md.
- *
- * SPDX-License-Identifier: MIT
- *
- ****************************************************************************/
-
 #pragma once
 
 #include <matrix/matrix/math.hpp>
@@ -83,7 +75,7 @@ extern "C" {
         tiny_MatrixNxNx AmBKt;   // nx x nx
         tiny_MatrixNuNu C1;
         tiny_MatrixNxNx C2;
-
+        
         // Add sensitivity matrices for Taylor updates
         tiny_MatrixNuNx dKinf_drho;
         tiny_MatrixNxNx dPinf_drho;
@@ -101,7 +93,8 @@ extern "C" {
         int check_termination;
         int en_state_bound;
         int en_input_bound;
-
+        int en_input_cone;  // thrust-cone constraint on u_k + a_off_k instead of the u box (thrust_cone.hpp)
+        
         // Add adaptive rho parameters
         int adaptive_rho;                  // Enable/disable adaptive rho (1/0)
         tinytype adaptive_rho_min;         // Minimum value for rho
@@ -160,8 +153,17 @@ extern "C" {
         // Temporaries
         tiny_VectorNu Qu;         // nu x 1
 
+        // Thrust-cone input constraint (settings->en_input_cone): the commanded acceleration at node k is u_k + a_off_k
+        // (a_off = reference acceleration of that node), so z_k = Proj_C(u_k + y_k + a_off_k) - a_off_k.
+        tiny_MatrixNuNhm1 a_off;  // nu x N-1
+        tinytype cone_mu;         // tan(max tilt)
+        tinytype cone_tmin;       // minimum upward thrust component [m/s^2]
+        tinytype cone_fmax;       // maximum thrust [m/s^2]
+        int cone_active_node0;    // last slack update: the projection moved node 0
+        int cone_active_nodes;    // last slack update: number of nodes the projection moved
 
 
+        
         // Variables for keeping track of solve status
         tinytype primal_residual_state;
         tinytype primal_residual_input;

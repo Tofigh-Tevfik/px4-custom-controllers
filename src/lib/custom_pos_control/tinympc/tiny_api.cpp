@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Portions derived from TinyMPC. See THIRD_PARTY_LICENSES.md.
- *
- * SPDX-License-Identifier: MIT
- *
- ****************************************************************************/
-
 #include "tiny_api.hpp"
 #include "tiny_api_constants.hpp"
 
@@ -280,6 +272,7 @@ int tiny_set_default_settings(TinySettings *settings)
 	settings->check_termination = TINY_DEFAULT_CHECK_TERMINATION;
 	settings->en_state_bound = TINY_DEFAULT_EN_STATE_BOUND;
 	settings->en_input_bound = TINY_DEFAULT_EN_INPUT_BOUND;
+	settings->en_input_cone = 0;
 	settings->adaptive_rho = 0;
 	settings->adaptive_rho_min = 1.0;
 	settings->adaptive_rho_max = 100.0;

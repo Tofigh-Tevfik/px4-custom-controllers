@@ -1,14 +1,7 @@
-/****************************************************************************
- *
- *   Portions derived from TinyMPC. See THIRD_PARTY_LICENSES.md.
- *
- * SPDX-License-Identifier: MIT
- *
- ****************************************************************************/
-
 #include "tiny_api.hpp"
 #include "tiny_api_constants.hpp"
 
+#include <math.h>
 #include <stddef.h>
 #include <px4_platform_common/log.h>
 
@@ -248,6 +241,12 @@ int tiny_precompute_and_set_cache(TinyCache *cache,
 	cache->AmBKt = AmBKt;
 	cache->C1 = Quu_inv;
 	cache->C2 = AmBKt;
+	cache->Kinf_nom = Kinf;
+	cache->Pinf_nom = Pinf;
+	cache->Quu_inv_nom = Quu_inv;
+	cache->AmBKt_nom = AmBKt;
+	cache->full_riccati_active = 0;
+	cache->full_riccati_iters = 0;
 	cache->dKinf_drho.setZero();
 	cache->dPinf_drho.setZero();
 	cache->dC1_drho.setZero();
@@ -292,6 +291,7 @@ int tiny_set_default_settings(TinySettings *settings)
 	settings->check_termination = TINY_DEFAULT_CHECK_TERMINATION;
 	settings->en_state_bound = TINY_DEFAULT_EN_STATE_BOUND;
 	settings->en_input_bound = TINY_DEFAULT_EN_INPUT_BOUND;
+	settings->en_input_cone = 0;
 	settings->adaptive_rho = 0;
 	settings->adaptive_rho_min = 1.0;
 	settings->adaptive_rho_max = 100.0;
@@ -341,6 +341,204 @@ int tiny_set_state_weights_uniform(TinySolver *solver, tiny_VectorNx q_state_wei
 
 	solver->work->Q = q_state_weights;
 	initialize_q_stage_from_uniform(solver->work);
+	return 0;
+}
+
+int tiny_update_stage_riccati(TinySolver *solver)
+{
+	// Finite-horizon Riccati pass with the stage weights Q_stage (diagonal), R and rho, terminal P_{N-1} = Pinf.
+	// The double integrator decouples into one (position, velocity) pair per axis, so the pass runs on 2x2 matrices:
+	//   K_k = (R1 + b'P b)^-1 b'P A,  P_k = Q1_k + A'P (A - b K_k),  P = P_{k+1},  Q1_k = Q_stage(:, k) + rho, R1 = R + rho.
+	// This is not the infinite-horizon recompute of applyCostWeights(): one backward sweep of N-1 steps per solve.
+	if (!solver || !solver->work || !solver->cache) {
+		return 1;
+	}
+
+	TinyWorkspace *work = solver->work;
+	TinyCache *cache = solver->cache;
+	const tinytype rho = cache->rho;
+	const tinytype dt = work->Adyn(0, 3);
+	const tinytype b0 = work->Bdyn(0, 0);
+	const tinytype b1 = work->Bdyn(3, 0);
+	constexpr int naxes = TINYMPC_NU;
+
+	for (int k = 0; k < TINYMPC_HORIZON_M1; ++k) {
+		cache->K_stage[k].setZero();
+		cache->Quu_inv_stage[k].setZero();
+		cache->AmBKt_stage[k].setZero();
+	}
+
+	for (int ax = 0; ax < naxes; ++ax) {
+		const int ip = ax;
+		const int iv = ax + naxes;
+		tinytype P00 = cache->Pinf(ip, ip);
+		tinytype P01 = static_cast<tinytype>(0.5f) * (cache->Pinf(ip, iv) + cache->Pinf(iv, ip));
+		tinytype P11 = cache->Pinf(iv, iv);
+		const tinytype R1 = work->R(ax) + rho;
+
+		for (int k = TINYMPC_HORIZON_M1 - 1; k >= 0; --k) {
+			const tinytype Pb0 = P00 * b0 + P01 * b1;
+			const tinytype Pb1 = P01 * b0 + P11 * b1;
+			const tinytype inv = static_cast<tinytype>(1.f) / (R1 + b0 * Pb0 + b1 * Pb1);
+			const tinytype K0 = inv * Pb0;
+			const tinytype K1 = inv * (Pb0 * dt + Pb1);
+
+			// A - b K
+			const tinytype M00 = static_cast<tinytype>(1.f) - b0 * K0;
+			const tinytype M01 = dt - b0 * K1;
+			const tinytype M10 = -b1 * K0;
+			const tinytype M11 = static_cast<tinytype>(1.f) - b1 * K1;
+
+			cache->K_stage[k](ax, ip) = K0;
+			cache->K_stage[k](ax, iv) = K1;
+			cache->Quu_inv_stage[k](ax, ax) = inv;
+			cache->AmBKt_stage[k](ip, ip) = M00;
+			cache->AmBKt_stage[k](ip, iv) = M10;
+			cache->AmBKt_stage[k](iv, ip) = M01;
+			cache->AmBKt_stage[k](iv, iv) = M11;
+
+			// P_k = Q1_k + A' P M, A' = [1 0; dt 1]
+			const tinytype PM00 = P00 * M00 + P01 * M10;
+			const tinytype PM01 = P00 * M01 + P01 * M11;
+			const tinytype PM10 = P01 * M00 + P11 * M10;
+			const tinytype PM11 = P01 * M01 + P11 * M11;
+			const tinytype n00 = work->Q_stage(ip, k) + rho + PM00;
+			const tinytype n01 = PM01;
+			const tinytype n10 = dt * PM00 + PM10;
+			const tinytype n11 = work->Q_stage(iv, k) + rho + dt * PM01 + PM11;
+			P00 = n00;
+			P01 = static_cast<tinytype>(0.5f) * (n01 + n10);
+			P11 = n11;
+		}
+	}
+
+	cache->use_stage_gains = 1;
+	return 0;
+}
+
+int tiny_update_terminal_riccati(TinySolver *solver, int full)
+{
+	// Infinite-horizon Riccati recursion of tiny_precompute_and_set_cache, per axis: the double integrator decouples
+	// into one (position, velocity) pair per axis with diagonal weights, so each axis is a 2x2 problem
+	//   K = (R1 + b'P b)^-1 b'P A,  P <- Q1 + A'P (A - b K),  from P = rho I,  Q1 = mean_k Q_stage(:, k) + rho,  R1 = R + rho,
+	// iterated for all axes together until max |K - K_prev| < 1e-5 (at most 1000 times), as the 6x6 version does.
+	// The weight is the mean over the horizon: CMPC's convolution kernel is zero at both ends, so its first and last
+	// nodes always get the minimum weight and a terminal-node weight would never follow the profile.
+	if (!solver || !solver->work || !solver->cache) {
+		return 1;
+	}
+
+	TinyCache *cache = solver->cache;
+
+	if (full) {
+		TinyWorkspace *work = solver->work;
+		const tinytype rho = cache->rho;
+		const tinytype dt = work->Adyn(0, 3);
+		const tinytype b0 = work->Bdyn(0, 0);
+		const tinytype b1 = work->Bdyn(3, 0);
+		constexpr int naxes = TINYMPC_NU;
+
+		tinytype P00[naxes], P01[naxes], P11[naxes]; // P_{t+1}
+		tinytype K0[naxes], K1[naxes];               // K_{t+1}
+		tinytype N00[naxes], N01[naxes], N11[naxes]; // P_t
+		tinytype Q0[naxes], Q1[naxes], R1[naxes];
+
+		for (int ax = 0; ax < naxes; ++ax) {
+			P00[ax] = rho; P01[ax] = 0; P11[ax] = rho;
+			K0[ax] = 0; K1[ax] = 0;
+			N00[ax] = rho; N01[ax] = 0; N11[ax] = rho;
+			tinytype qp = 0;
+			tinytype qv = 0;
+
+			for (int k = 0; k < TINYMPC_HORIZON; ++k) {
+				qp += work->Q_stage(ax, k);
+				qv += work->Q_stage(ax + naxes, k);
+			}
+
+			Q0[ax] = qp / TINYMPC_HORIZON + rho;
+			Q1[ax] = qv / TINYMPC_HORIZON + rho;
+			R1[ax] = work->R(ax) + rho;
+		}
+
+		int iters = 0;
+
+		for (int i = 0; i < 1000; ++i) {
+			iters = i + 1;
+			tinytype dk = 0;
+
+			for (int ax = 0; ax < naxes; ++ax) {
+				const tinytype Pb0 = P00[ax] * b0 + P01[ax] * b1;
+				const tinytype Pb1 = P01[ax] * b0 + P11[ax] * b1;
+				const tinytype inv = static_cast<tinytype>(1.f) / (R1[ax] + b0 * Pb0 + b1 * Pb1);
+				const tinytype k0 = inv * Pb0;
+				const tinytype k1 = inv * (Pb0 * dt + Pb1);
+				const tinytype M00 = static_cast<tinytype>(1.f) - b0 * k0;
+				const tinytype M01 = dt - b0 * k1;
+				const tinytype M10 = -b1 * k0;
+				const tinytype M11 = static_cast<tinytype>(1.f) - b1 * k1;
+				const tinytype PM00 = P00[ax] * M00 + P01[ax] * M10;
+				const tinytype PM01 = P00[ax] * M01 + P01[ax] * M11;
+				const tinytype PM10 = P01[ax] * M00 + P11[ax] * M10;
+				const tinytype PM11 = P01[ax] * M01 + P11[ax] * M11;
+				N00[ax] = Q0[ax] + PM00;
+				N01[ax] = static_cast<tinytype>(0.5f) * (PM01 + dt * PM00 + PM10);
+				N11[ax] = Q1[ax] + dt * PM01 + PM11;
+				dk = fmaxf(dk, fmaxf(fabsf(k0 - K0[ax]), fabsf(k1 - K1[ax])));
+				K0[ax] = k0;
+				K1[ax] = k1;
+			}
+
+			if (dk < static_cast<tinytype>(1e-5)) {
+				break;
+			}
+
+			for (int ax = 0; ax < naxes; ++ax) {
+				P00[ax] = N00[ax]; P01[ax] = N01[ax]; P11[ax] = N11[ax];
+			}
+		}
+
+		// Kinf from P_{t+1}, Pinf = P_t, Quu_inv and AmBKt from Pinf and Kinf (as in tiny_precompute_and_set_cache)
+		cache->Kinf.setZero();
+		cache->Pinf.setZero();
+		cache->Quu_inv.setZero();
+		cache->AmBKt.setZero();
+
+		for (int ax = 0; ax < naxes; ++ax) {
+			const int ip = ax;
+			const int iv = ax + naxes;
+			cache->Kinf(ax, ip) = K0[ax];
+			cache->Kinf(ax, iv) = K1[ax];
+			cache->Pinf(ip, ip) = N00[ax];
+			cache->Pinf(ip, iv) = N01[ax];
+			cache->Pinf(iv, ip) = N01[ax];
+			cache->Pinf(iv, iv) = N11[ax];
+			const tinytype Pb0 = N00[ax] * b0 + N01[ax] * b1;
+			const tinytype Pb1 = N01[ax] * b0 + N11[ax] * b1;
+			cache->Quu_inv(ax, ax) = static_cast<tinytype>(1.f) / (R1[ax] + b0 * Pb0 + b1 * Pb1);
+			cache->AmBKt(ip, ip) = static_cast<tinytype>(1.f) - b0 * K0[ax];
+			cache->AmBKt(ip, iv) = -b1 * K0[ax];
+			cache->AmBKt(iv, ip) = dt - b0 * K1[ax];
+			cache->AmBKt(iv, iv) = static_cast<tinytype>(1.f) - b1 * K1[ax];
+		}
+
+		cache->C1 = cache->Quu_inv;
+		cache->C2 = cache->AmBKt;
+		cache->full_riccati_active = 1;
+		cache->full_riccati_iters = iters;
+		return 0;
+	}
+
+	if (cache->full_riccati_active) {
+		cache->Kinf = cache->Kinf_nom;
+		cache->Pinf = cache->Pinf_nom;
+		cache->Quu_inv = cache->Quu_inv_nom;
+		cache->AmBKt = cache->AmBKt_nom;
+		cache->C1 = cache->Quu_inv;
+		cache->C2 = cache->AmBKt;
+		cache->full_riccati_active = 0;
+	}
+
+	cache->full_riccati_iters = 0;
 	return 0;
 }
 

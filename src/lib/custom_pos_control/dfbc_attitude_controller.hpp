@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
- *
- * SPDX-License-Identifier: BSD-3-Clause
- *
- ****************************************************************************/
-
 // dfbc_attitude_control.hpp
 // inheretes from CustomPosController
 // implements differential flatness based controller

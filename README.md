@@ -9,16 +9,42 @@ SITL first, and do not fly it on real hardware without a full safety review.
 
 ## PX4 Base
 
-The clean public branch is based on PX4-Autopilot commit:
+This repository is based on PX4-Autopilot commit:
 
 ```text
 e0137fe7a7a1be179db7d04b8703ef77c71a656e
 ```
 
 Only the controller-related source changes, uORB messages, work-queue wiring,
-SITL/CubeOrange board config, and intended trajectory files are included in
-this branch. Flight logs, generated result archives, local editor files,
-manuscript files, and private traces are intentionally excluded.
+SITL/CubeOrange/CubeOrange+ board configs, and trajectory files are added to the
+PX4 base, together with the logs of the flight experiments. Development logs,
+result archives, local editor files, and manuscript files are not included.
+
+## Flight-Tested Version
+
+This is the firmware flown in the flight experiments of the associated paper
+(CubePilot CubeOrange+, October 2026). It includes:
+
+- a thrust-cone envelope (tilt limit, minimum vertical thrust, and maximum
+  thrust) on the commanded acceleration of the position MPC and CMPC, enforced
+  by a closed-form projection in the ADMM slack update
+  (`src/lib/custom_pos_control/thrust_cone.hpp`, `MPC_CONE_EN`);
+- CMPC stage weights through a finite-horizon Riccati pass before every solve,
+  with the terminal Riccati solution recomputed on the board (`CMPC_FHR_EN`,
+  `CMPC_RIC_FULL`);
+- ADMM iteration caps for the position and attitude MPC that bound the CPU load
+  (`CST_POS_MAXIT`, `CST_ATT_MAXIT`);
+- a flatness-based body-rate reference for the attitude MPC
+  (`src/lib/custom_pos_control/flatness_rate_reference.hpp`).
+
+## Flight Experiment Logs
+
+`experiments/real_flight_2026-10/` contains the ULog files and tracking logs of
+the flight experiments (23 and 26 October 2026) and an index of all runs
+(`runs.csv`); see its README. The flown trajectories are
+`trajectories/id_43.traj` to `id_46.traj` (Loop, Hairpin, Lemniscate, Kidney;
+40 degree tilt set) and `id_53.traj` to `id_56.traj` (the same shapes, 45 degree
+tilt set).
 
 ## Added Components
 
@@ -42,6 +68,8 @@ The main runtime parameters are:
 CST_POS_CTRL_EN       0/1 enable flag for custom position control
 CST_POS_CTRL_TYP      0 none, 1 DFBC, 2 MPC, 3 CMPC, 4 PX4_DEFAULT
 CST_INDI_GAIN         gain for INDI rate-setpoint correction
+CST_POS_MAXIT         ADMM iteration cap of the position MPC/CMPC
+CST_ATT_MAXIT         ADMM iteration cap of the attitude MPC
 ```
 
 The custom controllers consume `multi_trajectory_setpoint` and publish body-rate
@@ -53,7 +81,10 @@ Additional tuning parameters are defined in the custom controller libraries:
 ```text
 DFBC_*                DFBC gains and thrust/tilt limits
 MPC_*                 position MPC weights and thrust/tilt limits
+MPC_CONE_EN           thrust-cone envelope on/off (MPC and CMPC)
 CMPC_*                CMPC weight bounds and scheduling parameters
+CMPC_FHR_EN           CMPC stage weights through a finite-horizon Riccati pass
+CMPC_RIC_FULL         CMPC terminal Riccati solution recomputed on the board
 MPC_ATT_*             attitude MPC weights
 ```
 
@@ -72,13 +103,19 @@ Build the tested SITL target:
 make px4_sitl_default
 ```
 
-Build the tested CubePilot CubeOrange target:
+Build the flight-tested CubePilot CubeOrange+ target:
+
+```sh
+make cubepilot_cubeorangeplus_default
+```
+
+or the CubePilot CubeOrange target:
 
 ```sh
 make cubepilot_cubeorange_default
 ```
 
-The SITL and CubeOrange board configs enable:
+The SITL, CubeOrange, and CubeOrange+ board configs enable:
 
 ```text
 CONFIG_MODULES_CUSTOM_POS_CONTROL=y
@@ -86,7 +123,7 @@ CONFIG_MODULES_TRAJECTORY_READER=y
 CONFIG_MODULES_TRACKING_LOGGER=y
 ```
 
-For CubeOrange, `CONFIG_MODULES_UXRCE_DDS_CLIENT` is disabled to keep the NuttX
+For CubeOrange and CubeOrange+, `CONFIG_MODULES_UXRCE_DDS_CLIENT` is disabled to keep the NuttX
 firmware image within the board flash limit after adding the custom controller
 modules. MAVLink-based offboard workflows remain available.
 
@@ -112,21 +149,19 @@ trajectories/id_<number>.traj
 
 ## Tested Targets
 
-This clean branch has been build-tested for:
+The CubeOrange+ image of this version was flown in the experiments:
 
 ```sh
-make px4_sitl_default
-make cubepilot_cubeorange_default
+make cubepilot_cubeorangeplus_default
 ```
-
-The CubeOrange build produces:
 
 ```text
-build/cubepilot_cubeorange_default/cubepilot_cubeorange_default.px4
+build/cubepilot_cubeorangeplus_default/cubepilot_cubeorangeplus_default.px4
 ```
 
-The CubeOrange image built with 98.58% flash usage in the checked environment.
-Any additional modules should be reviewed against the board flash limit.
+The same code builds for SITL (`make px4_sitl_default`), which was used to check
+it before flight. The board images use nearly all of the available flash; review
+any additional modules against the board flash limit.
 
 ## Safety Notes
 

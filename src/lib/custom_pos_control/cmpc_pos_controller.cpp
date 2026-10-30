@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
- *
- * SPDX-License-Identifier: BSD-3-Clause
- *
- ****************************************************************************/
-
 // mpc_pos_controller.cpp
 // source of header mpc_pos_controller.hpp
 // Assumes PX4 NED frame:
@@ -19,6 +11,7 @@
 #include <px4_platform_common/log.h>
 #include <tinycmpc/tiny_api.hpp>
 #include <tinycmpc/tiny_data.hpp>
+#include "thrust_cone.hpp"
 
 namespace
 {
@@ -100,6 +93,8 @@ void CMPCPositionController::computeSetpoints(
     vehicle_attitude_setpoint_s& att_sp
 )
 {
+    _rate_ref_valid = false;
+
     if (!ensureSolverInitialized()) {
         return;
     }
@@ -131,7 +126,10 @@ void CMPCPositionController::computeSetpoints(
         tiny_solver.settings->check_termination = 1;
     }
 
-    if (tiny_solver.settings->max_iter <= 0) {
+    if (_solver_max_iter > 0) {
+        tiny_solver.settings->max_iter = _solver_max_iter;
+
+    } else if (tiny_solver.settings->max_iter <= 0) {
         tiny_solver.settings->max_iter = 50;
     }
 
@@ -165,7 +163,7 @@ void CMPCPositionController::computeSetpoints(
 
     _was_hover_active = _hover_fallback_active;
 
-
+    
     matrix::Vector3f a_ref;
     matrix::Vector3f v_ref;
     float psi_ref;
@@ -174,11 +172,60 @@ void CMPCPositionController::computeSetpoints(
     setCMPCSetpoints(local_pos, multi_ref, psi_ref, psidot_ref, a_ref, v_ref);
     setCMPCWeights(multi_ref);
 
+    // stage weights in the quadratic cost:
+    // - CMPC_RIC_FULL = 1: the infinite-horizon terms (terminal P_inf, K_inf, ADMM cache) are recomputed from the mean
+    //   stage weights over the horizon; otherwise they stay the nominal cache;
+    // - CMPC_FHR_EN = 1: finite-horizon Riccati pass over Q_stage from that P_inf (stage gains); otherwise the stage
+    //   weights enter only the linear cost term, as before.
+    const bool full_riccati = (_param_cmpc_ric_full.get() == 1);
+
+    if (full_riccati || _param_cmpc_fhr_en.get() == 1 || tiny_solver.cache->full_riccati_active) {
+        perf_begin(_fhr_perf);
+        tiny_update_terminal_riccati(&tiny_solver, full_riccati ? 1 : 0);
+
+        if (_param_cmpc_fhr_en.get() == 1) {
+            tiny_update_stage_riccati(&tiny_solver);
+
+        } else {
+            tiny_solver.cache->use_stage_gains = 0;
+        }
+
+        perf_end(_fhr_perf);
+
+    } else {
+        tiny_solver.cache->use_stage_gains = 0;
+    }
+
+    // tilt limit of this cycle (slewed toward MPC_MAX_TILT); the cone and the 4-stage mapping use the same value
+    float dt_s = (PX4_ISFINITE(_dt_s_accum) && _dt_s_accum > 0.f) ? _dt_s_accum :
+                 ((PX4_ISFINITE(_dt_s) && _dt_s > 0.f) ? _dt_s : 0.01f);
+    _dt_s_accum = 0.f;
+    const float max_tilt_rad_target = _max_tilt * M_PI_F / 180.0f;
+
+    if (!_tilt_limit_slew_initialized) {
+        _tilt_limit_slew_rate.setForcedValue(max_tilt_rad_target);
+        _tilt_limit_slew_initialized = true;
+    }
+
+    const float max_tilt_rad = _tilt_limit_slew_rate.update(max_tilt_rad_target, dt_s);
+
+    // input constraint: thrust cone on the total acceleration u_k + a_ref,k (MPC_CONE_EN = 1) or the old per-axis box on u
+    const bool cone_en = (_param_mpc_cone_en.get() == 1);
+    const thrust_cone::Limits cone = thrust_cone::makeLimits(max_tilt_rad, _min_thrust, _max_thrust);
+    tiny_solver.settings->en_input_cone = cone_en ? 1 : 0;
+    tiny_solver.settings->en_input_bound = cone_en ? 0 : 1;
+    tiny_solver.work->cone_mu = cone.mu;
+    tiny_solver.work->cone_tmin = cone.t_min;
+    tiny_solver.work->cone_fmax = cone.f_max;
+    tiny_solver.work->cone_active_node0 = 0;
+    tiny_solver.work->cone_active_nodes = 0;
+
     // solve tinyMPC
     // const hrt_abstime solve_start = hrt_absolute_time();
     const int exitflag = tiny_solve(&tiny_solver);
     // const hrt_abstime solve_time_us = hrt_absolute_time() - solve_start;
     (void)exitflag;
+    _last_solver_iter = tiny_solver.work ? static_cast<int>(tiny_solver.work->iter) : -1;
 
     // static hrt_abstime last_log_time{0};
     // if (last_log_time == 0 || hrt_elapsed_time(&last_log_time) >= 1000000) {
@@ -188,14 +235,17 @@ void CMPCPositionController::computeSetpoints(
     //     last_log_time = hrt_absolute_time();
     // }
 
+    // command: cone -> the projected slack z_0 + a_ref,0, which lies in the envelope even when ADMM stops at the
+    // iteration limit; box -> the primal u_0 + a_ref,0 as before
     matrix::Vector3f a_des;
-    if (tiny_solver.work &&
-        PX4_ISFINITE(static_cast<float>(tiny_solver.work->u(0, 0))) &&
-        PX4_ISFINITE(static_cast<float>(tiny_solver.work->u(1, 0))) &&
-        PX4_ISFINITE(static_cast<float>(tiny_solver.work->u(2, 0)))) {
-        a_des(0) = static_cast<float>(tiny_solver.work->u(0, 0));
-        a_des(1) = static_cast<float>(tiny_solver.work->u(1, 0));
-        a_des(2) = static_cast<float>(tiny_solver.work->u(2, 0));
+    const tiny_MatrixNuNhm1 &u_out = cone_en ? tiny_solver.solution->u : tiny_solver.work->u;
+
+    if (PX4_ISFINITE(static_cast<float>(u_out(0, 0))) &&
+        PX4_ISFINITE(static_cast<float>(u_out(1, 0))) &&
+        PX4_ISFINITE(static_cast<float>(u_out(2, 0)))) {
+        a_des(0) = static_cast<float>(u_out(0, 0));
+        a_des(1) = static_cast<float>(u_out(1, 0));
+        a_des(2) = static_cast<float>(u_out(2, 0));
     } else {
         return;
     }
@@ -209,18 +259,6 @@ void CMPCPositionController::computeSetpoints(
 
     _acc_sp = a_des;
 
-    float dt_s = (PX4_ISFINITE(_dt_s_accum) && _dt_s_accum > 0.f) ? _dt_s_accum :
-                 ((PX4_ISFINITE(_dt_s) && _dt_s > 0.f) ? _dt_s : 0.01f);
-    _dt_s_accum = 0.f;
-    const float max_tilt_rad_target = _max_tilt * M_PI_F / 180.0f;
-
-    if (!_tilt_limit_slew_initialized) {
-        _tilt_limit_slew_rate.setForcedValue(max_tilt_rad_target);
-        _tilt_limit_slew_initialized = true;
-    }
-
-    const float max_tilt_rad = _tilt_limit_slew_rate.update(max_tilt_rad_target, dt_s);
-
     // 1. clamping vertical accel to prevent flip
     const float min_vertical_accel = _min_thrust * _gravity;
     const float max_a_des_z = _gravity - min_vertical_accel; // NED frame (Down-positive gravity)
@@ -233,7 +271,8 @@ void CMPCPositionController::computeSetpoints(
     const float tan_max_tilt = tanf(max_tilt_rad);
     const float T_h = sqrtf(T_vec(0) * T_vec(0) + T_vec(1) * T_vec(1));
     const float T_z = T_vec(2);
-    if (T_h > -T_z * tan_max_tilt) {
+    const bool tilt_limited = T_h > -T_z * tan_max_tilt;
+    if (tilt_limited) {
         const float T_h_limited = -T_z * tan_max_tilt;
         if (T_h > 1e-8f) {
             const float scale = T_h_limited / T_h;
@@ -307,6 +346,10 @@ void CMPCPositionController::computeSetpoints(
 
     matrix::Quatf q_des(R_des);
 
+    // rotation-rate reference of the desired thrust direction for the attitude MPC (flatness_rate_reference.hpp)
+    _rate_ref_valid = _jerk_ref_valid && flatness::thrustDirectionRate(_jerk_ref, z_b_des, T_mag, tilt_limited,
+                          max_tilt_rad, math::radians(_param_mpc_rref_tbrk.get()), _rate_ref);
+
     // setpoints
     att_sp = {}; // zeroing the struct
     att_sp.timestamp = now;
@@ -322,6 +365,21 @@ void CMPCPositionController::computeSetpoints(
     att_sp.thrust_body[0] = 0.f;
     att_sp.thrust_body[1] = 0.f;
     att_sp.thrust_body[2] = thrust_cmd;
+}
+
+int CMPCPositionController::solverMaxIterations() const
+{
+    return tiny_solver.settings ? static_cast<int>(tiny_solver.settings->max_iter) : -1;
+}
+
+bool CMPCPositionController::getRateReference(matrix::Vector3f &rate_ref) const
+{
+    if (!_rate_ref_valid) {
+        return false;
+    }
+
+    rate_ref = _rate_ref;
+    return true;
 }
 
 void CMPCPositionController::setHoverThrust(float hover_thrust)
@@ -348,6 +406,7 @@ void CMPCPositionController::setCMPCSetpoints(const vehicle_local_position_s &lo
                                             matrix::Vector3f &a_ff,
                                             matrix::Vector3f &v_ref) {
     tiny_MatrixNxNh Xref{};
+    _jerk_ref_valid = false;
     const matrix::Vector3f hold_position = _hover_fallback_active ?
                                             _hover_position :
                                             matrix::Vector3f(local_pos.x, local_pos.y, local_pos.z);
@@ -367,6 +426,7 @@ void CMPCPositionController::setCMPCSetpoints(const vehicle_local_position_s &lo
         psidot = HOVER_YAW_RATE;
         a_ff = matrix::Vector3f(HOVER_ACCEL, HOVER_ACCEL, HOVER_ACCEL);
         v_ref = matrix::Vector3f(HOVER_VEL, HOVER_VEL, HOVER_VEL);
+        tiny_solver.work->a_off.setZero();
     };
 
     if (_hover_fallback_active || !multi_ref.valid || multi_ref.horizon_length < 1) {
@@ -445,6 +505,32 @@ void CMPCPositionController::setCMPCSetpoints(const vehicle_local_position_s &lo
 
     } else {
         a_ff = matrix::Vector3f(multi_ref.accel_x[0], multi_ref.accel_y[0], multi_ref.accel_z[0]);
+        _jerk_ref_valid = _jerk_est.update(multi_ref, a_ff, _param_mpc_rref_jsmth.get() == 1, _jerk_ref);
+    }
+
+    // cone offsets: the reference acceleration of every input node (zero when the feedforward is zero)
+    tiny_solver.work->a_off.setZero();
+
+    if (!fixed_point_horizon && PX4_ISFINITE(multi_ref.accel_x[0]) && PX4_ISFINITE(multi_ref.accel_y[0]) &&
+        PX4_ISFINITE(multi_ref.accel_z[0])) {
+        for (uint8_t k = 0; k < horizon - 1; k++) {
+            const bool have = (k < valid_count) && PX4_ISFINITE(multi_ref.accel_x[k]) &&
+                              PX4_ISFINITE(multi_ref.accel_y[k]) && PX4_ISFINITE(multi_ref.accel_z[k]);
+
+            if (k == 0) {
+                tiny_solver.work->a_off(0, 0) = a_ff(0);
+                tiny_solver.work->a_off(1, 0) = a_ff(1);
+                tiny_solver.work->a_off(2, 0) = a_ff(2);
+
+            } else if (have) {
+                tiny_solver.work->a_off(0, k) = multi_ref.accel_x[k];
+                tiny_solver.work->a_off(1, k) = multi_ref.accel_y[k];
+                tiny_solver.work->a_off(2, k) = multi_ref.accel_z[k];
+
+            } else {
+                tiny_solver.work->a_off.col(k) = tiny_solver.work->a_off.col(k - 1);
+            }
+        }
     }
 
     if (fixed_point_horizon ||

@@ -1,23 +1,17 @@
-/****************************************************************************
- *
- *   Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
- *
- * SPDX-License-Identifier: BSD-3-Clause
- *
- ****************************************************************************/
-
 // mpc_pos_control.hpp
 // inheretes from CustomPosController
 // implements model predictive controller
 
 #pragma once
 #include "custom_pos_controller.hpp"
+#include "flatness_rate_reference.hpp"
 
 #include <px4_platform_common/module_params.h>
 #include <px4_platform_common/param.h>
 #include <px4_platform_common/defines.h>
 #include <drivers/drv_hrt.h>
 #include <lib/slew_rate/SlewRate.hpp>
+#include <lib/perf/perf_counter.h>
 
 #include <matrix/matrix/math.hpp>
 
@@ -37,6 +31,11 @@ public:
     void parametersUpdate() override;
     void setHoverThrust(const float hover_thrust) override;
     void setDt(const float dt) override;
+    bool getRateReference(matrix::Vector3f &rate_ref) const override;
+    int lastSolverIterations() const override { return _last_solver_iter; }
+    int solverMaxIterations() const override;
+    void setSolverMaxIterations(int max_iter) override { _solver_max_iter = max_iter; }
+    ~CMPCPositionController() override { perf_free(_fhr_perf); }
 
 private:
     bool ensureSolverInitialized();
@@ -47,7 +46,7 @@ private:
                          float& psidot,
                          matrix::Vector3f &a_ff,
                          matrix::Vector3f &v_ref);
-
+    
     void setCMPCWeights(const multi_trajectory_setpoint_s& multi_ref);
     void setConvSignal();
 
@@ -63,6 +62,15 @@ private:
     SlewRate<float> _tilt_limit_slew_rate{};
     bool _tilt_limit_slew_initialized{false};
 
+    // rate reference for the attitude MPC (flatness_rate_reference.hpp)
+    flatness::ReferenceJerk _jerk_est{};
+    matrix::Vector3f _jerk_ref{0.f, 0.f, 0.f};
+    bool _jerk_ref_valid{false};
+    matrix::Vector3f _rate_ref{0.f, 0.f, 0.f};
+    bool _rate_ref_valid{false};
+
+    perf_counter_t _fhr_perf{perf_alloc(PC_ELAPSED, "cmpc: stage riccati")};
+
     // dynamic params
     static constexpr float _gravity = 9.80665f;
     const matrix::Vector3f _g_vec{0.f, 0.f, _gravity};
@@ -71,6 +79,8 @@ private:
     // params
     hrt_abstime _last_valid_ref_time{0};
     bool _hover_fallback_active{false};
+    int _last_solver_iter{-1};
+    int _solver_max_iter{0};
     bool _was_hover_active{false};
 
     static const u_int8_t horizon = 10;
@@ -114,6 +124,11 @@ private:
         (ParamFloat<px4::params::MPC_MAX_THR>) _param_mpc_max_thr,
 
         (ParamFloat<px4::params::MPC_MAX_TILT>) _param_mpc_max_tilt,
+        (ParamInt<px4::params::MPC_CONE_EN>) _param_mpc_cone_en,
+        (ParamInt<px4::params::CMPC_FHR_EN>) _param_cmpc_fhr_en,
+        (ParamInt<px4::params::CMPC_RIC_FULL>) _param_cmpc_ric_full,
+        (ParamFloat<px4::params::MPC_RREF_TBRK>) _param_mpc_rref_tbrk,
+        (ParamInt<px4::params::MPC_RREF_JSMTH>) _param_mpc_rref_jsmth,
         (ParamFloat<px4::params::MPC_THR_XY_MARG>) _param_mpc_thr_xy_marg,
         (ParamFloat<px4::params::MPC_XY_VEL_I_ACC>) _param_mpc_xy_vel_i_acc,
         (ParamFloat<px4::params::MPC_Z_VEL_I_ACC>) _param_mpc_z_vel_i_acc,

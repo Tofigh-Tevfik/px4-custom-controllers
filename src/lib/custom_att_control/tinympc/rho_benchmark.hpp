@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Portions derived from TinyMPC. See THIRD_PARTY_LICENSES.md.
- *
- * SPDX-License-Identifier: MIT
- *
- ****************************************************************************/
-
 #pragma once
 #include <stdint.h>
 #include "types.hpp"
@@ -15,7 +7,7 @@ struct RhoAdapter {
     tinytype rho_max;
     bool clip;
     bool matrices_initialized;
-
+    
     // Pre-allocated matrices for formatting
     tiny_MatrixConstraintDecision A_matrix;
     tiny_VectorConstraint z_vector;
@@ -23,14 +15,14 @@ struct RhoAdapter {
     tiny_VectorDecision x_decision;
     tiny_MatrixDecisionDecision P_matrix;
     tiny_VectorDecision q_vector;
-
+    
     // Pre-allocated matrices for residual computation
     tiny_VectorConstraint Ax_vector;
     tiny_VectorConstraint r_prim_vector;
     tiny_VectorDecision r_dual_vector;
     tiny_VectorDecision Px_vector;
     tiny_VectorDecision ATy_vector;
-
+    
     // Dimensions
     int format_nx;
     int format_nu;

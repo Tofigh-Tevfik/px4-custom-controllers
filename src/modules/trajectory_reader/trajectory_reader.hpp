@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
- *
- * SPDX-License-Identifier: BSD-3-Clause
- *
- ****************************************************************************/
-
 /**
  * @file trajectory_reader.hpp
  *
@@ -35,6 +27,7 @@
 #include <uORB/topics/goto_setpoint.h>
 #include <uORB/topics/parameter_update.h>
 
+#include <drivers/drv_hrt.h>
 #include <matrix/matrix/math.hpp>
 
 #include <fcntl.h>
@@ -93,7 +86,7 @@ private:
 	// trajectory handling
 	bool loadTrajectoryFile(uint8_t traj_id);
 	void clearLoadedTrajectory();
-	bool loadNextHorizon();
+	bool loadNextHorizon(hrt_abstime now);
 	void publishSetpoint(const matrix::Vector3f &current_pos);
 	void updateControllerTypeCache();
 
@@ -103,6 +96,7 @@ private:
 	void setHeadingSmootherLimits(const goto_setpoint_s &sp);
 
 	static constexpr size_t MAX_HORIZON = 20;
+	static constexpr hrt_abstime SAMPLE_INTERVAL_US = 10000; // trajectory files are sampled every 10 ms
 
 	// uORB
 	uORB::Subscription _param_update_sub{ORB_ID(parameter_update)};
@@ -128,6 +122,7 @@ private:
 	uint32_t _num_samples{0};
 	uint32_t _cursor{0};
 	bool _eof{false};
+	hrt_abstime _traj_start_time{0}; // time of sample 0 of the current run, 0 until the first horizon is loaded
 
 	// tracking metadata published asynchronously for tracking_logger
 	uint32_t _tracking_run_id{0};

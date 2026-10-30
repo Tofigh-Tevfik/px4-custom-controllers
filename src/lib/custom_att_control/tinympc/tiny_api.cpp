@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Portions derived from TinyMPC. See THIRD_PARTY_LICENSES.md.
- *
- * SPDX-License-Identifier: MIT
- *
- ****************************************************************************/
-
 #include "tiny_api.hpp"
 #include "tiny_api_constants.hpp"
 #include "attitude_dynamics.hpp"

@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Portions derived from TinyMPC. See THIRD_PARTY_LICENSES.md.
- *
- * SPDX-License-Identifier: MIT
- *
- ****************************************************************************/
-
 #pragma once
 
 #include <matrix/matrix/math.hpp>
@@ -67,7 +59,7 @@ extern "C" {
         tiny_MatrixNxNx AmBKt;
         tiny_MatrixNuNu C1;
         tiny_MatrixNxNx C2;
-
+        
         // Add sensitivity matrices for Taylor updates
         tiny_MatrixNuNx dKinf_drho;
         tiny_MatrixNxNx dPinf_drho;
@@ -85,7 +77,7 @@ extern "C" {
         int check_termination;
         int en_state_bound;
         int en_input_bound;
-
+        
         // Add adaptive rho parameters
         int adaptive_rho;                  // Enable/disable adaptive rho (1/0)
         tinytype adaptive_rho_min;         // Minimum value for rho
@@ -150,7 +142,7 @@ extern "C" {
 
         // Temporaries
         tiny_VectorNu Qu;
-
+        
         // Variables for keeping track of solve status
         tinytype primal_residual_state;
         tinytype primal_residual_input;

@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
- *
- * SPDX-License-Identifier: BSD-3-Clause
- *
- ****************************************************************************/
-
 // indi_attitude_controller.hpp
 // Incremental nonlinear dynamic inversion (INDI) rate-setpoint corrector
 

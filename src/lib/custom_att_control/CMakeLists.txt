@@ -1,7 +1,3 @@
-# Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
-#
-# SPDX-License-Identifier: BSD-3-Clause
-
 px4_add_library(custom_att_control
     custom_att_controller.hpp
     mpc_attitude_controller.cpp

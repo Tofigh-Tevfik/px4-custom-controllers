@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
- *
- * SPDX-License-Identifier: BSD-3-Clause
- *
- ****************************************************************************/
-
 // mpc_attitude_controller.hpp
 // inherits from CustomAttitudeController
 // implements model predictive control
@@ -41,7 +33,20 @@ public:
 	void setSuccessiveLinearization(const vehicle_attitude_s &att,
 					const vehicle_angular_velocity_s &rate);
 
+	// Rotation-rate reference [rad/s], world frame (NED), of the attitude setpoint with timestamp att_sp_timestamp
+	// (option A, MPC_ATT_RREF_EN).
+	void setRateReference(const matrix::Vector3f &rate_ref, hrt_abstime att_sp_timestamp, bool valid);
+
+	// ADMM iterations of the last solve and the iteration limit (-1 before the first solve)
+	int lastSolverIterations() const { return _last_solver_iter; }
+	int solverMaxIterations() const;
+	// iteration limit for the next solves (<= 0: keep the solver's own setting)
+	void setSolverMaxIterations(int max_iter) { _solver_max_iter = max_iter; }
+
 private:
+	int _last_solver_iter{-1};
+	int _solver_max_iter{0};
+
 	bool ensureSolverInitialized();
 	void applyCostWeights();
 	matrix::Quatf canonicalizeAttitude(const matrix::Quatf &q_in);
@@ -71,6 +76,14 @@ private:
 	float _q_weight_z{30.f};
 	bool _weights_dirty{false};
 
+	// option A: time-varying attitude reference and body-rate reference inside the MPC
+	static constexpr hrt_abstime k_rate_ref_timeout{50_ms};
+	bool _rate_ref_enabled{false};
+	bool _rate_ref_valid{false};
+	matrix::Vector3f _rate_ref{0.f, 0.f, 0.f};
+	hrt_abstime _rate_ref_sp_timestamp{0};
+	float _model_dt_s{0.004f};
+
 	DEFINE_PARAMETERS(
 		(ParamFloat<px4::params::MC_ROLLRATE_MAX>) _param_mc_rollrate_max,
 		(ParamFloat<px4::params::MC_PITCHRATE_MAX>) _param_mc_pitchrate_max,
@@ -78,6 +91,7 @@ private:
 		(ParamFloat<px4::params::MC_YAW_WEIGHT>) _param_mc_yaw_weight,
 		(ParamFloat<px4::params::MPC_ATT_Q_X>) _param_mpc_att_q_x,
 		(ParamFloat<px4::params::MPC_ATT_Q_Y>) _param_mpc_att_q_y,
-		(ParamFloat<px4::params::MPC_ATT_Q_Z>) _param_mpc_att_q_z
+		(ParamFloat<px4::params::MPC_ATT_Q_Z>) _param_mpc_att_q_z,
+		(ParamInt<px4::params::MPC_ATT_RREF_EN>) _param_mpc_att_rref_en
 	)
 };

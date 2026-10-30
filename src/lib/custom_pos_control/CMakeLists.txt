@@ -1,7 +1,3 @@
-# Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
-#
-# SPDX-License-Identifier: BSD-3-Clause
-
 px4_add_library(custom_pos_control
     custom_pos_controller.hpp
     dfbc_attitude_controller.cpp
@@ -54,6 +50,8 @@ target_compile_definitions(custom_pos_control_cmpc
         tiny_set_u_ref=tinycmpc_set_u_ref
         tiny_set_state_weights_uniform=tinycmpc_set_state_weights_uniform
         tiny_set_state_weights_horizon=tinycmpc_set_state_weights_horizon
+        tiny_update_stage_riccati=tinycmpc_update_stage_riccati
+        tiny_update_terminal_riccati=tinycmpc_update_terminal_riccati
         tiny_initialize_sensitivity_matrices=tinycmpc_initialize_sensitivity_matrices
         construct_once=tinycmpc_construct_once
         initialize_solution=tinycmpc_initialize_solution

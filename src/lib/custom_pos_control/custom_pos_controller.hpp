@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
- *
- * SPDX-License-Identifier: BSD-3-Clause
- *
- ****************************************************************************/
-
 // custom_pos_controller.hpp
 // a base class that the future control classes will derive from
 // eg. DFBC, MPC, ...
@@ -20,6 +12,8 @@
 #include <uORB/topics/vehicle_rates_setpoint.h>
 #include <uORB/topics/multi_trajectory_setpoint.h>
 
+#include <matrix/matrix/math.hpp>
+
 class CustomPosController {
 public:
     virtual ~CustomPosController() = default;
@@ -32,11 +26,21 @@ public:
     virtual void computeRateSetpoints(const vehicle_attitude_s&,
                                       const vehicle_attitude_setpoint_s&,
                                       vehicle_rates_setpoint_s&) {}
-
+    
     virtual void parametersUpdate() = 0;
 
     virtual void setHoverThrust(const float hover_thrust) = 0;
 
     // Optional: pass controller dt for internal rate limiting/slew
     virtual void setDt(const float) {}
+
+    // Optional: rotation-rate reference [rad/s] (world frame, NED) that belongs to the last attitude setpoint.
+    // Returns false when the controller does not provide one.
+    virtual bool getRateReference(matrix::Vector3f &) const { return false; }
+
+    // Solver iterations of the last computeSetpoints() and the iteration limit; -1 for controllers without a solver.
+    virtual int lastSolverIterations() const { return -1; }
+    virtual int solverMaxIterations() const { return -1; }
+    // Iteration limit for the next solves (<= 0: keep the solver's own setting).
+    virtual void setSolverMaxIterations(int) {}
 };

@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
- *
- * SPDX-License-Identifier: BSD-3-Clause
- *
- ****************************************************************************/
-
 // custom_pos_control.cpp
 // source file for CustomPosControl
 
@@ -40,6 +32,9 @@ CustomPosControl::~CustomPosControl() {
 
     ScheduleClear();
     delete _active_controller;
+    perf_free(_pos_stage_perf);
+    perf_free(_att_stage_perf);
+    perf_free(_rate_sp_interval_perf);
 }
 
 bool CustomPosControl::init() {
@@ -329,7 +324,10 @@ void CustomPosControl::Run() {
 
     if (_active_controller) {
         _active_controller->setDt(_dt_s);
+        _active_controller->setSolverMaxIterations(_param_cst_pos_maxit.get());
     }
+
+    _attitude_mpc_controller.setSolverMaxIterations(_param_cst_att_maxit.get());
 
     if (_active_type == ControllerType::MPC ||
         _active_type == ControllerType::CMPC ||
@@ -337,7 +335,15 @@ void CustomPosControl::Run() {
 
         if (_last_pos_mpc_time == 0 ||
             hrt_elapsed_time(&_last_pos_mpc_time) >= POS_MPC_UPDATE_INTERVAL) {
+            perf_begin(_pos_stage_perf);
             _active_controller->computeSetpoints(local_pos_filtered, ref_limited, _att_sp);
+            perf_end(_pos_stage_perf);
+            _pos_iter_stats.add(_active_controller->lastSolverIterations(), _active_controller->solverMaxIterations());
+
+            matrix::Vector3f rate_ref{};
+            const bool rate_ref_valid = _active_controller->getRateReference(rate_ref);
+            _attitude_mpc_controller.setRateReference(rate_ref, _att_sp.timestamp, rate_ref_valid);
+
             _last_pos_mpc_time = now;
         }
 
@@ -364,22 +370,28 @@ void CustomPosControl::Run() {
 
         if (_last_att_mpc_time == 0 ||
             hrt_elapsed_time(&_last_att_mpc_time) >= ATT_MPC_UPDATE_INTERVAL) {
+            perf_begin(_att_stage_perf);
             _attitude_mpc_controller.setSuccessiveLinearization(attitude_cached, angular_velocity_for_linearization);
             _attitude_mpc_controller.computeRateSetpoints(attitude_cached, _att_sp, _rate_sp);
+            perf_end(_att_stage_perf);
+            _att_iter_stats.add(_attitude_mpc_controller.lastSolverIterations(), _attitude_mpc_controller.solverMaxIterations());
             _last_att_mpc_time = now;
         }
 
     } else {
         if (_last_att_dfbc_time == 0 ||
             hrt_elapsed_time(&_last_att_dfbc_time) >= ATT_DFBC_UPDATE_INTERVAL) {
+                perf_begin(_att_stage_perf);
                 _active_controller->computeRateSetpoints(attitude_cached, _att_sp, _rate_sp);
+                perf_end(_att_stage_perf);
                 _last_att_dfbc_time = now;
             }
-
+       
     }
 
     // publish attitude setpoint (for logging/debug) and body-rate setpoint (for control)
     // _att_sp_pub.publish(_att_sp);
+    perf_count(_rate_sp_interval_perf);
     _rate_sp_pub.publish(_rate_sp);
 }
 
@@ -587,20 +599,20 @@ void CustomPosControl::switchController(ControllerType new_type) {
         case ControllerType::NO_CTRL:
             PX4_WARN("No Controller.");
             break;
-
+        
         case ControllerType::DFBC:
             _active_controller = new DfbcAttitudeController(this);
             _last_pos_mpc_time = 0;
             PX4_INFO("DFBC controller activated.");
             break;
-
+            
         case ControllerType::MPC:
             _active_controller = new MPCPositionController(this);
             _last_pos_mpc_time = 0;
             _last_att_mpc_time = 0;
             PX4_INFO("MPC controller activated.");
             break;
-
+            
         case ControllerType::CMPC:
             _active_controller = new CMPCPositionController(this);
             _last_pos_mpc_time = 0;
@@ -715,6 +727,27 @@ int CustomPosControl::print_status()
     PX4_INFO("2: MPC");
     PX4_INFO("3: CMPC");
     PX4_INFO("4: PX4_DEFAULT");
+
+    perf_print_counter(_pos_stage_perf);
+    perf_print_counter(_att_stage_perf);
+    perf_print_counter(_rate_sp_interval_perf);
+
+    // solver iterations since the previous status call
+    const auto print_iter = [](const char *name, IterStats &stats) {
+        if (stats.calls > 0) {
+            PX4_INFO("%s: %u solves, iterations mean %.1f max %d, at the limit %.1f %%", name,
+                     static_cast<unsigned>(stats.calls), static_cast<double>(stats.sum) / stats.calls, stats.max,
+                     100.0 * stats.capped / stats.calls);
+
+        } else {
+            PX4_INFO("%s: no solves", name);
+        }
+
+        stats = {};
+    };
+
+    print_iter("position solver", _pos_iter_stats);
+    print_iter("attitude solver", _att_iter_stats);
 
     return 0;
 }

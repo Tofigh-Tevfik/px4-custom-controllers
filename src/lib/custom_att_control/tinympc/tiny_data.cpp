@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Portions derived from TinyMPC. See THIRD_PARTY_LICENSES.md.
- *
- * SPDX-License-Identifier: MIT
- *
- ****************************************************************************/
-
 /*
  * Runtime TinyMPC storage and defaults for PX4 attitude MPC.
  */
@@ -70,8 +62,8 @@ void initialize_workspace(TinyWorkspace &work)
 
 	work.Q.setZero();
 	work.Q(0) = static_cast<tinytype>(0.0f);
-	work.Q(1) = static_cast<tinytype>(600.0f);
-	work.Q(2) = static_cast<tinytype>(600.0f);
+	work.Q(1) = static_cast<tinytype>(3500.0f);
+	work.Q(2) = static_cast<tinytype>(3500.0f);
 	work.Q(3) = static_cast<tinytype>(30.0f);
 
 	work.R.setZero();

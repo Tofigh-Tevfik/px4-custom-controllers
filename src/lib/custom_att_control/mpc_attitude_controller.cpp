@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
- *
- * SPDX-License-Identifier: BSD-3-Clause
- *
- ****************************************************************************/
-
 #include "mpc_attitude_controller.hpp"
 
 #include <lib/mathlib/mathlib.h>
@@ -26,7 +18,7 @@ constexpr int k_verbose_off = 0;
 constexpr float k_attitude_deadband_rad = 0.02f;
 constexpr float k_rate_deadband_rad_s = 0.05f;
 constexpr float k_yaw_rate_deadband_rad_s = 0.02f;
-constexpr float k_default_q_weights[3] = {600.f, 600.f, 30.f};
+constexpr float k_default_q_weights[3] = {3500.f, 3500.f, 30.f};
 
 bool finiteQuaternion(const float q[4])
 {
@@ -176,9 +168,17 @@ void MPCAttitudeController::parametersUpdate()
 	_q_weight_x = sanitize_weight(_param_mpc_att_q_x.get(), k_default_q_weights[0]);
 	_q_weight_y = sanitize_weight(_param_mpc_att_q_y.get(), k_default_q_weights[1]);
 	_q_weight_z = sanitize_weight(_param_mpc_att_q_z.get(), k_default_q_weights[2]);
+	_rate_ref_enabled = (_param_mpc_att_rref_en.get() == 1);
 
 	_weights_dirty = true;
 	applyCostWeights();
+}
+
+void MPCAttitudeController::setRateReference(const matrix::Vector3f &rate_ref, hrt_abstime att_sp_timestamp, bool valid)
+{
+	_rate_ref_valid = valid && PX4_ISFINITE(rate_ref(0)) && PX4_ISFINITE(rate_ref(1)) && PX4_ISFINITE(rate_ref(2));
+	_rate_ref = _rate_ref_valid ? rate_ref : matrix::Vector3f(0.f, 0.f, 0.f);
+	_rate_ref_sp_timestamp = att_sp_timestamp;
 }
 
 void MPCAttitudeController::clampRates(matrix::Vector3f &rates) const
@@ -214,6 +214,11 @@ matrix::Quatf MPCAttitudeController::canonicalizeAttitude(const matrix::Quatf &q
 }
 
 
+int MPCAttitudeController::solverMaxIterations() const
+{
+	return tiny_solver.settings ? static_cast<int>(tiny_solver.settings->max_iter) : -1;
+}
+
 void MPCAttitudeController::setSuccessiveLinearization(const vehicle_attitude_s &att,
 		const vehicle_angular_velocity_s &rate)
 {
@@ -248,6 +253,7 @@ void MPCAttitudeController::setSuccessiveLinearization(const vehicle_attitude_s 
 	}
 
 	_last_linearization_time = now;
+	_model_dt_s = dt;
 
 	// const hrt_abstime lin_start = hrt_absolute_time();
 	(void)tiny_set_attitude_dynamics(&tiny_solver,
@@ -282,17 +288,44 @@ void MPCAttitudeController::setMPCSetpoints(const vehicle_attitude_setpoint_s &a
 		_last_attitude_sp = q_reference;
 	}
 
-	matrix::Quatf q_reference_weighted = applyYawWeight(q_current, q_reference, _yaw_weight);
-
-	if (q_reference_weighted.dot(q_current) < 0.f) {
-		q_reference_weighted *= -1.f;
-	}
+	const hrt_abstime now = hrt_absolute_time();
+	const bool use_rate_ref = _rate_ref_enabled && _rate_ref_valid &&
+				  att_sp.timestamp == _rate_ref_sp_timestamp &&
+				  now >= att_sp.timestamp && (now - att_sp.timestamp) < k_rate_ref_timeout;
 
 	for (int k = 0; k < TINY_N; k++) {
+		matrix::Quatf q_reference_k = q_reference;
+
+		if (use_rate_ref) {
+			// attitude reference at knot k: the setpoint rotated (world frame) with the reference rotation rate
+			// from the setpoint's time to the knot's time
+			const float t_k = static_cast<float>(now - att_sp.timestamp) * 1e-6f + static_cast<float>(k) * _model_dt_s;
+			q_reference_k = matrix::Quatf(matrix::AxisAnglef(_rate_ref * t_k)) * q_reference;
+			q_reference_k.normalize();
+		}
+
+		matrix::Quatf q_reference_weighted = applyYawWeight(q_current, q_reference_k, _yaw_weight);
+
+		if (q_reference_weighted.dot(q_current) < 0.f) {
+			q_reference_weighted *= -1.f;
+		}
+
 		x_ref(0, k) = q_reference_weighted(0);
 		x_ref(1, k) = q_reference_weighted(1);
 		x_ref(2, k) = q_reference_weighted(2);
 		x_ref(3, k) = q_reference_weighted(3);
+	}
+
+	if (use_rate_ref) {
+		// input reference: the reference rotation rate in the vehicle's actual body frame; rotating with the
+		// reference is free, the rate cost acts on the deviation only. Yaw keeps the existing yaw-rate feedforward path.
+		const matrix::Vector3f rate_ref_body = q_current.rotateVectorInverse(_rate_ref);
+
+		for (int k = 0; k < TINY_NM1; k++) {
+			u_ref(0, k) = rate_ref_body(0);
+			u_ref(1, k) = rate_ref_body(1);
+			u_ref(2, k) = 0.f;
+		}
 	}
 
 	(void)tiny_set_x_ref(&tiny_solver, x_ref);
@@ -363,7 +396,10 @@ void MPCAttitudeController::computeRateSetpoints(const vehicle_attitude_s &att,
 		tiny_solver.settings->check_termination = 1;
 	}
 
-	if (tiny_solver.settings->max_iter <= 0) {
+	if (_solver_max_iter > 0) {
+		tiny_solver.settings->max_iter = _solver_max_iter;
+
+	} else if (tiny_solver.settings->max_iter <= 0) {
 		tiny_solver.settings->max_iter = k_solver_max_iter;
 	}
 
@@ -388,6 +424,7 @@ void MPCAttitudeController::computeRateSetpoints(const vehicle_attitude_s &att,
 	}
 	// const hrt_abstime solve_start = hrt_absolute_time();
 	const int exitflag = tiny_solve(&tiny_solver);
+	_last_solver_iter = tiny_solver.work ? static_cast<int>(tiny_solver.work->iter) : -1;
 	// const hrt_abstime solve_time_us = hrt_absolute_time() - solve_start;
 
 	// static hrt_abstime last_log_time{0};

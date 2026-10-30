@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
- *
- * SPDX-License-Identifier: BSD-3-Clause
- *
- ****************************************************************************/
-
 // custom_pos_control.hpp
 // A module to implement custom position controllers
 // currently we will subscribe to: /vehicle_local_position, /vehicle_attitude, /vehicle_angular_velocity,
@@ -27,6 +19,7 @@
 #include <lib/mathlib/math/filter/AlphaFilter.hpp>
 #include <lib/mathlib/math/filter/NotchFilter.hpp>
 #include <lib/mathlib/math/WelfordMean.hpp>
+#include <lib/perf/perf_counter.h>
 #include <uORB/Subscription.hpp>
 #include <uORB/Publication.hpp>
 
@@ -141,6 +134,30 @@ private:
     static constexpr hrt_abstime ATT_DFBC_UPDATE_INTERVAL{4_ms};
     hrt_abstime _last_att_dfbc_time{0};
 
+    // timing and solver-load diagnostics ("custom_pos_control status" prints and resets the iteration statistics)
+    struct IterStats {
+        uint32_t calls{0};
+        uint32_t capped{0};  // solves stopped by the iteration limit
+        uint64_t sum{0};
+        int max{0};
+
+        void add(int iter, int limit)
+        {
+            if (iter < 0) { return; }
+
+            calls++;
+            sum += static_cast<uint64_t>(iter);
+            max = (iter > max) ? iter : max;
+
+            if (limit > 0 && iter >= limit) { capped++; }
+        }
+    };
+    IterStats _pos_iter_stats{};
+    IterStats _att_iter_stats{};
+    perf_counter_t _pos_stage_perf{perf_alloc(PC_ELAPSED, MODULE_NAME": position stage")};
+    perf_counter_t _att_stage_perf{perf_alloc(PC_ELAPSED, MODULE_NAME": attitude stage")};
+    perf_counter_t _rate_sp_interval_perf{perf_alloc(PC_INTERVAL, MODULE_NAME": rate setpoint interval")};
+    
 
     // velocity filters
     math::NotchFilter<matrix::Vector2f> _vel_xy_notch_filter{};
@@ -162,6 +179,8 @@ private:
     DEFINE_PARAMETERS(
         (ParamInt<px4::params::CST_POS_CTRL_EN>) _param_cst_pos_en,
         (ParamInt<px4::params::CST_POS_CTRL_TYP>) _param_cst_pos_typ,
+        (ParamInt<px4::params::CST_POS_MAXIT>) _param_cst_pos_maxit,
+        (ParamInt<px4::params::CST_ATT_MAXIT>) _param_cst_att_maxit,
         (ParamFloat<px4::params::MPC_VEL_NF_FRQ>) _param_mpc_vel_nf_frq,
         (ParamFloat<px4::params::MPC_VEL_NF_BW>) _param_mpc_vel_nf_bw,
         (ParamFloat<px4::params::MPC_VEL_LP>) _param_mpc_vel_lp,
@@ -174,7 +193,7 @@ private:
     // pointer to a controller
     CustomPosController *_active_controller{nullptr};
     MPCAttitudeController _attitude_mpc_controller{this};
-
+    
     // reference
     multi_trajectory_setpoint_s _traj_sp_tmp{};
     multi_trajectory_setpoint_s _ref{};

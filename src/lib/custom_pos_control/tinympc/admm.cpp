@@ -1,12 +1,5 @@
-/****************************************************************************
- *
- *   Portions derived from TinyMPC. See THIRD_PARTY_LICENSES.md.
- *
- * SPDX-License-Identifier: MIT
- *
- ****************************************************************************/
-
 #include "admm.hpp"
+#include "../thrust_cone.hpp"
 #include "rho_benchmark.hpp"
 #include <px4_platform_common/log.h>
 
@@ -56,7 +49,44 @@ void update_slack(TinySolver *solver)
 	solver->work->znew = solver->work->u + solver->work->y;
 	solver->work->vnew = solver->work->x + solver->work->g;
 
-	if (solver->settings->en_input_bound) {
+	if (solver->settings->en_input_cone) {
+		// z_k = Proj_C(u_k + y_k + a_off_k) - a_off_k (closed form, thrust_cone.hpp); the Riccati cache is unaffected
+		thrust_cone::Limits lim;
+		lim.mu = solver->work->cone_mu;
+		lim.t_min = solver->work->cone_tmin;
+		lim.f_max = solver->work->cone_fmax;
+		constexpr float k_active_tol = 1e-4f; // [m/s^2] a projection that moves the point less is not counted
+		int active_nodes = 0;
+		solver->work->cone_active_node0 = 0;
+
+		for (int k = 0; k < solver->work->N - 1; ++k) {
+			float a[3];
+			float p[3];
+
+			for (int i = 0; i < 3; ++i) {
+				a[i] = solver->work->znew(i, k) + solver->work->a_off(i, k);
+			}
+
+			if (thrust_cone::project(a, p, lim)) {
+				const float d2 = (p[0] - a[0]) * (p[0] - a[0]) + (p[1] - a[1]) * (p[1] - a[1]) + (p[2] - a[2]) * (p[2] - a[2]);
+
+				if (d2 > k_active_tol * k_active_tol) {
+					active_nodes++;
+
+					if (k == 0) {
+						solver->work->cone_active_node0 = 1;
+					}
+				}
+
+				for (int i = 0; i < 3; ++i) {
+					solver->work->znew(i, k) = p[i] - solver->work->a_off(i, k);
+				}
+			}
+		}
+
+		solver->work->cone_active_nodes = active_nodes;
+
+	} else if (solver->settings->en_input_bound) {
 		solver->work->znew = matrix::constrain(solver->work->znew, solver->work->u_min, solver->work->u_max);
 	}
 

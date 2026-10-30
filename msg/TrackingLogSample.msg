@@ -1,7 +1,3 @@
-# Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
-#
-# SPDX-License-Identifier: BSD-3-Clause
-
 # Tracking sample emitted by trajectory_reader for asynchronous CSV logging.
 
 uint8 ORB_QUEUE_LENGTH = 255

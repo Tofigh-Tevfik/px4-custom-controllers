@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
- *
- * SPDX-License-Identifier: BSD-3-Clause
- *
- ****************************************************************************/
-
 // dfbc_attitude_controller_params.c
 
 /**
@@ -48,7 +40,7 @@ PARAM_DEFINE_FLOAT(DFBC_MAX_THR, 2.0f);
 
 /**
  * Max tilt [degree]
- *
+ * 
  * @min 20
  * @max 70
  * @group DFBC

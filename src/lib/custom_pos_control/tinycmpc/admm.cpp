@@ -1,12 +1,5 @@
-/****************************************************************************
- *
- *   Portions derived from TinyMPC. See THIRD_PARTY_LICENSES.md.
- *
- * SPDX-License-Identifier: MIT
- *
- ****************************************************************************/
-
 #include "admm.hpp"
+#include "../thrust_cone.hpp"
 #include "rho_benchmark.hpp"
 #include <px4_platform_common/log.h>
 
@@ -42,10 +35,13 @@ void backward_pass_grad(TinySolver *solver)
 		const tiny_VectorNu r_i(solver->work->r.col(i));
 		const tiny_VectorNx q_i(solver->work->q.col(i));
 
-		const tiny_VectorNu d_i = solver->cache->Quu_inv
-					  * (solver->work->Bdyn.transpose() * p_next + r_i);
-		const tiny_VectorNx p_i = q_i + solver->cache->AmBKt * p_next
-					  - solver->cache->Kinf.transpose() * r_i;
+		const bool stage = solver->cache->use_stage_gains;
+		const tiny_MatrixNuNu &Quu_inv = stage ? solver->cache->Quu_inv_stage[i] : solver->cache->Quu_inv;
+		const tiny_MatrixNxNx &AmBKt = stage ? solver->cache->AmBKt_stage[i] : solver->cache->AmBKt;
+		const tiny_MatrixNuNx &K = stage ? solver->cache->K_stage[i] : solver->cache->Kinf;
+
+		const tiny_VectorNu d_i = Quu_inv * (solver->work->Bdyn.transpose() * p_next + r_i);
+		const tiny_VectorNx p_i = q_i + AmBKt * p_next - K.transpose() * r_i;
 
 		solver->work->d.col(i) = d_i;
 		solver->work->p.col(i) = p_i;
@@ -58,7 +54,8 @@ void forward_pass(TinySolver *solver)
 		const tiny_VectorNx x_i(solver->work->x.col(i));
 		const tiny_VectorNu d_i(solver->work->d.col(i));
 
-		const tiny_VectorNu u_i = -(solver->cache->Kinf * x_i) - d_i;
+		const tiny_MatrixNuNx &K = solver->cache->use_stage_gains ? solver->cache->K_stage[i] : solver->cache->Kinf;
+		const tiny_VectorNu u_i = -(K * x_i) - d_i;
 		const tiny_VectorNx x_next = solver->work->Adyn * x_i + solver->work->Bdyn * u_i;
 
 		solver->work->u.col(i) = u_i;
@@ -71,7 +68,44 @@ void update_slack(TinySolver *solver)
 	solver->work->znew = solver->work->u + solver->work->y;
 	solver->work->vnew = solver->work->x + solver->work->g;
 
-	if (solver->settings->en_input_bound) {
+	if (solver->settings->en_input_cone) {
+		// z_k = Proj_C(u_k + y_k + a_off_k) - a_off_k (closed form, thrust_cone.hpp); the Riccati cache is unaffected
+		thrust_cone::Limits lim;
+		lim.mu = solver->work->cone_mu;
+		lim.t_min = solver->work->cone_tmin;
+		lim.f_max = solver->work->cone_fmax;
+		constexpr float k_active_tol = 1e-4f; // [m/s^2] a projection that moves the point less is not counted
+		int active_nodes = 0;
+		solver->work->cone_active_node0 = 0;
+
+		for (int k = 0; k < solver->work->N - 1; ++k) {
+			float a[3];
+			float p[3];
+
+			for (int i = 0; i < 3; ++i) {
+				a[i] = solver->work->znew(i, k) + solver->work->a_off(i, k);
+			}
+
+			if (thrust_cone::project(a, p, lim)) {
+				const float d2 = (p[0] - a[0]) * (p[0] - a[0]) + (p[1] - a[1]) * (p[1] - a[1]) + (p[2] - a[2]) * (p[2] - a[2]);
+
+				if (d2 > k_active_tol * k_active_tol) {
+					active_nodes++;
+
+					if (k == 0) {
+						solver->work->cone_active_node0 = 1;
+					}
+				}
+
+				for (int i = 0; i < 3; ++i) {
+					solver->work->znew(i, k) = p[i] - solver->work->a_off(i, k);
+				}
+			}
+		}
+
+		solver->work->cone_active_nodes = active_nodes;
+
+	} else if (solver->settings->en_input_bound) {
 		solver->work->znew = matrix::constrain(solver->work->znew, solver->work->u_min, solver->work->u_max);
 	}
 

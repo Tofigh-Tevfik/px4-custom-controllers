@@ -1,8 +1,6 @@
 /****************************************************************************
  *
- *   Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
- *
- * SPDX-License-Identifier: BSD-3-Clause
+ *   Copyright (c) 2026 PX4 Development Team. All rights reserved.
  *
  ****************************************************************************/
 
@@ -108,7 +106,6 @@ private:
 		TrackingLogger &_parent;
 	};
 
-	static constexpr hrt_abstime TRACKING_COMPARISON_DELAY_US{200000};
 	static constexpr size_t MAX_PENDING_SAMPLES{512};
 	static constexpr size_t MAX_POSITION_HISTORY{512};
 	static constexpr size_t MAX_BATTERY_HISTORY{64};
@@ -447,7 +444,8 @@ void TrackingLogger::processPendingSamples(bool force)
 	while (_pending_size > 0) {
 		const PendingSample &pending = _pending[_pending_head];
 		const tracking_log_sample_s &sample = pending.sample;
-		const hrt_abstime target_timestamp = sample.setpoint_timestamp + TRACKING_COMPARISON_DELAY_US;
+		// compare the reference with the vehicle position at the same instant
+		const hrt_abstime target_timestamp = sample.setpoint_timestamp;
 
 		if (!force && now < target_timestamp) {
 			break;
@@ -868,37 +866,52 @@ bool TrackingLogger::lookupPosition(hrt_abstime target_timestamp, bool force, Po
 		return false;
 	}
 
-	bool found = false;
-	hrt_abstime best_delta = UINT64_MAX;
+	// Find the samples bracketing target_timestamp and interpolate linearly between them.
+	// A sample waits until a position at or after its timestamp exists (normally one estimator update, < 10 ms);
+	// when forced (session end) the latest position is used instead.
+	const PositionSample *before = nullptr;
+	const PositionSample *after = nullptr;
 
 	for (size_t i = 0; i < _position_history_size; ++i) {
 		const PositionSample &candidate = _position_history[i];
 
-		if (candidate.timestamp >= target_timestamp) {
-			const hrt_abstime delta = candidate.timestamp - target_timestamp;
-
-			if (!found || delta < best_delta) {
-				position = candidate;
-				best_delta = delta;
-				found = true;
+		if (candidate.timestamp <= target_timestamp) {
+			if (before == nullptr || candidate.timestamp > before->timestamp) {
+				before = &candidate;
 			}
+
+		} else if (after == nullptr || candidate.timestamp < after->timestamp) {
+			after = &candidate;
 		}
 	}
 
-	if (found || !force) {
-		return found;
+	if (before != nullptr && before->timestamp == target_timestamp) {
+		position = *before;
+		return true;
 	}
 
-	for (size_t i = 0; i < _position_history_size; ++i) {
-		const PositionSample &candidate = _position_history[i];
-
-		if (!found || candidate.timestamp > position.timestamp) {
-			position = candidate;
-			found = true;
-		}
+	if (before != nullptr && after != nullptr) {
+		const float alpha = static_cast<float>(target_timestamp - before->timestamp)
+				    / static_cast<float>(after->timestamp - before->timestamp);
+		position.timestamp = target_timestamp;
+		position.x = before->x + alpha * (after->x - before->x);
+		position.y = before->y + alpha * (after->y - before->y);
+		position.z = before->z + alpha * (after->z - before->z);
+		return true;
 	}
 
-	return found;
+	if (after != nullptr) {
+		// target is older than the stored history: use the oldest available sample after it
+		position = *after;
+		return true;
+	}
+
+	if (force && before != nullptr) {
+		position = *before;
+		return true;
+	}
+
+	return false;
 }
 
 bool TrackingLogger::lookupBattery(hrt_abstime target_timestamp, BatterySample &battery) const

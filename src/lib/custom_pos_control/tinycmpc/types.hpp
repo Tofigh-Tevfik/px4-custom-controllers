@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Portions derived from TinyMPC. See THIRD_PARTY_LICENSES.md.
- *
- * SPDX-License-Identifier: MIT
- *
- ****************************************************************************/
-
 #pragma once
 
 #include <matrix/matrix/math.hpp>
@@ -83,12 +75,28 @@ extern "C" {
         tiny_MatrixNxNx AmBKt;   // nx x nx
         tiny_MatrixNuNu C1;
         tiny_MatrixNxNx C2;
-
+        
         // Add sensitivity matrices for Taylor updates
         tiny_MatrixNuNx dKinf_drho;
         tiny_MatrixNxNx dPinf_drho;
         tiny_MatrixNuNu dC1_drho;
         tiny_MatrixNxNx dC2_drho;
+
+        // Stage-dependent gains from a finite-horizon Riccati pass over the stage weights Q_stage
+        // (tiny_update_stage_riccati, terminal P_N = Pinf). Used by the forward and backward passes when use_stage_gains.
+        tiny_MatrixNuNx K_stage[TINYMPC_HORIZON_M1];
+        tiny_MatrixNuNu Quu_inv_stage[TINYMPC_HORIZON_M1];
+        tiny_MatrixNxNx AmBKt_stage[TINYMPC_HORIZON_M1];
+        int use_stage_gains;
+
+        // Full Riccati recompute (tiny_update_terminal_riccati): Kinf/Pinf/Quu_inv/AmBKt above follow the
+        // mean stage weights over the horizon; the nominal cache from tiny_precompute_and_set_cache is kept here.
+        tiny_MatrixNuNx Kinf_nom;
+        tiny_MatrixNxNx Pinf_nom;
+        tiny_MatrixNuNu Quu_inv_nom;
+        tiny_MatrixNxNx AmBKt_nom;
+        int full_riccati_active;
+        int full_riccati_iters; // iterations of the last recompute (0: nominal cache)
     } TinyCache;
 
     /**
@@ -101,7 +109,8 @@ extern "C" {
         int check_termination;
         int en_state_bound;
         int en_input_bound;
-
+        int en_input_cone;  // thrust-cone constraint on u_k + a_off_k instead of the u box (thrust_cone.hpp)
+        
         // Add adaptive rho parameters
         int adaptive_rho;                  // Enable/disable adaptive rho (1/0)
         tinytype adaptive_rho_min;         // Minimum value for rho
@@ -160,8 +169,17 @@ extern "C" {
         // Temporaries
         tiny_VectorNu Qu;         // nu x 1
 
+        // Thrust-cone input constraint (settings->en_input_cone): the commanded acceleration at node k is u_k + a_off_k
+        // (a_off = reference acceleration of that node), so z_k = Proj_C(u_k + y_k + a_off_k) - a_off_k.
+        tiny_MatrixNuNhm1 a_off;  // nu x N-1
+        tinytype cone_mu;         // tan(max tilt)
+        tinytype cone_tmin;       // minimum upward thrust component [m/s^2]
+        tinytype cone_fmax;       // maximum thrust [m/s^2]
+        int cone_active_node0;    // last slack update: the projection moved node 0
+        int cone_active_nodes;    // last slack update: number of nodes the projection moved
 
 
+        
         // Variables for keeping track of solve status
         tinytype primal_residual_state;
         tinytype primal_residual_input;

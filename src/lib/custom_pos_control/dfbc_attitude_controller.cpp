@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
- *
- * SPDX-License-Identifier: BSD-3-Clause
- *
- ****************************************************************************/
-
 // dfbc_attitude_controller.cpp
 // source of header dfbc_attitude_controller.hpp
 // Assumes PX4 NED frame:
@@ -141,7 +133,7 @@ void DfbcAttitudeController::computeSetpoints(
     matrix::Vector3f r(local_pos.x,
                        local_pos.y,
                        local_pos.z);
-
+    
     matrix::Vector3f v(local_pos.vx,
                        local_pos.vy,
                        local_pos.vz);
@@ -174,14 +166,14 @@ void DfbcAttitudeController::computeSetpoints(
 
     _was_hover_active = _hover_fallback_active;
 
-
+    
     matrix::Vector3f r_ref;
     matrix::Vector3f v_ref;
     matrix::Vector3f a_ref;
     float psi_ref;
     float psidot_ref;
 
-
+    
     if (_hover_fallback_active) {
 
         r_ref = _hover_position;
@@ -442,9 +434,11 @@ void DfbcAttitudeController::computeRateSetpoints(const vehicle_attitude_s& att,
     const float yaw_rate_ref = PX4_ISFINITE(att_sp.yaw_sp_move_rate) ? att_sp.yaw_sp_move_rate : 0.f;
     const matrix::Vector3f yaw_rate_world(0.f, 0.f, yaw_rate_ref);
 
+    // Flatness body rates in NED/FRD with thrust along -z_b: a = -T z_b + g gives dz_b/dt = -h, and
+    // dz_b/dt = w_y x_b - w_x y_b, so w_x = h.y_b and w_y = -h.x_b (the z-up formula has the opposite signs).
     matrix::Vector3f w_ref;
-    w_ref(0) = -h_w.dot(y_b);
-    w_ref(1) = h_w.dot(x_b);
+    w_ref(0) = h_w.dot(y_b);
+    w_ref(1) = -h_w.dot(x_b);
     w_ref(2) = yaw_rate_world.dot(z_b);
 
     const matrix::Matrix3f R_err = R.transpose() * R_d;

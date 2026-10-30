@@ -1,14 +1,6 @@
-/****************************************************************************
- *
- *   Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
- *
- * SPDX-License-Identifier: BSD-3-Clause
- *
- ****************************************************************************/
-
 /**
  * @file trajectory_reader.cpp
- *
+ * 
  * Implements the TrajectoryReader scheduled work item.
  * Handles file I/O, trajectory buffering, and periodic publication.
  */
@@ -93,6 +85,7 @@ void TrajectoryReader::clearLoadedTrajectory()
 	_trajectory_loaded = false;
 	_num_samples = 0;
 	_cursor = 0;
+	_traj_start_time = 0;
 	_eof = true;
 	_buffer_len = 0;
 	_trajectory_complete_reported = false;
@@ -176,6 +169,7 @@ bool TrajectoryReader::loadTrajectoryFile(uint8_t traj_id)
 	_trajectory_loaded = true;
 	_num_samples = _loaded_sample_count;
 	_cursor = 0;
+	_traj_start_time = 0;
 	_eof = false;
 	_buffer_len = 0;
 	_trajectory_complete_reported = false;
@@ -186,29 +180,32 @@ bool TrajectoryReader::loadTrajectoryFile(uint8_t traj_id)
 	return true;
 }
 
-bool TrajectoryReader::loadNextHorizon()
+bool TrajectoryReader::loadNextHorizon(hrt_abstime now)
 {
 	if (!_trajectory_loaded || _loaded_samples == nullptr || _loaded_sample_count == 0) {
 		return false;
 	}
 
-	const uint32_t first_index = (_cursor < _loaded_sample_count) ? _cursor : (_loaded_sample_count - 1);
+	// The reference advances with elapsed time, not by one sample per Run(): a cycle that is skipped (no new local
+	// position) or late must not slow the trajectory down, or the v/a feedforward outruns the reference position.
+	// The index is rounded to a whole sample so the published samples stay the exact file values, which the MPC/CMPC
+	// jerk estimate matches between consecutive messages.
+	if (_traj_start_time == 0) {
+		_traj_start_time = now;
+	}
+
+	const uint64_t elapsed_samples = (now - _traj_start_time + SAMPLE_INTERVAL_US / 2) / SAMPLE_INTERVAL_US;
+	const uint32_t last_index = _loaded_sample_count - 1U;
+	_cursor = (elapsed_samples < last_index) ? static_cast<uint32_t>(elapsed_samples) : last_index;
 
 	for (size_t i = 0; i < MAX_HORIZON; ++i) {
-		const uint32_t desired_index = first_index + static_cast<uint32_t>(i);
-		const uint32_t sample_index = (desired_index < _loaded_sample_count) ? desired_index : (_loaded_sample_count - 1);
+		const uint32_t desired_index = _cursor + static_cast<uint32_t>(i);
+		const uint32_t sample_index = (desired_index < _loaded_sample_count) ? desired_index : last_index;
 		_buffer[i] = _loaded_samples[sample_index];
 	}
 
 	_buffer_len = MAX_HORIZON;
-
-	if (_cursor + 1U < _loaded_sample_count) {
-		_cursor++;
-		_eof = false;
-	} else {
-		_cursor = _loaded_sample_count - 1U;
-		_eof = true;
-	}
+	_eof = (_cursor == last_index);
 
 	return true;
 }
@@ -305,8 +302,13 @@ void TrajectoryReader::Run()
 		_pos_target = {};
 	}
 
+	// POSITION mode steps its smoothers once per new local position. TRAJECTORY mode follows the clock and only needs the
+	// latest position (for the start alignment), so it also runs in cycles without a new estimate.
+	const bool local_pos_updated = _local_pos_sub.updated();
 	vehicle_local_position_s vehicle_local_position{};
-	if (!_local_pos_sub.update(&vehicle_local_position)) {
+
+	if (!_local_pos_sub.copy(&vehicle_local_position) || vehicle_local_position.timestamp == 0
+	    || (!local_pos_updated && _mode != Mode::TRAJECTORY)) {
 		return;
 	}
 
@@ -396,7 +398,7 @@ void TrajectoryReader::Run()
 
 		const bool eof_before = _eof;
 
-		if (loadNextHorizon()) {
+		if (loadNextHorizon(hrt_absolute_time())) {
 			if (_need_traj_offset && _buffer_len > 0) {
 				const matrix::Vector3f first_sample{
 					_buffer[0].px,
@@ -439,6 +441,7 @@ void TrajectoryReader::setTrajectoryReaderMode(Mode mode)
 	if (_mode == Mode::TRAJECTORY) {
 		_buffer_len = 0;
 		_cursor = 0;
+		_traj_start_time = 0;
 		_eof = false;
 		_trajectory_complete_reported = false;
 		_traj_offset_valid = false;
@@ -562,6 +565,7 @@ bool TrajectoryReader::setTrajectoryId(uint8_t traj_id)
 	_traj_id = traj_id;
 	_buffer_len = 0;
 	_cursor = 0;
+	_traj_start_time = 0;
 	_eof = false;
 	_trajectory_complete_reported = false;
 
@@ -617,6 +621,7 @@ int TrajectoryReader::custom_command(int argc, char *argv[])
 
 		instance->_buffer_len = 0;
 		instance->_cursor = 0;
+		instance->_traj_start_time = 0;
 		instance->_eof = false;
 		instance->_trajectory_complete_reported = false;
 		instance->_traj_offset_valid = false;
@@ -641,6 +646,7 @@ int TrajectoryReader::custom_command(int argc, char *argv[])
 
 		instance->_buffer_len = 0;
 		instance->_cursor = 0;
+		instance->_traj_start_time = 0;
 		instance->_eof = false;
 		instance->_trajectory_complete_reported = false;
 		instance->_traj_offset_valid = false;
@@ -662,7 +668,7 @@ int TrajectoryReader::custom_command(int argc, char *argv[])
         float yaw = strtof(argv[4], nullptr);
 
         instance->setPositionModeRef(pos_target, yaw);
-
+        
         PX4_INFO("Position reference set to [%.2f %.2f %.2f] yaw %.2f", (double)x, (double)y, (double)z, (double)yaw);
         return PX4_OK;
     }

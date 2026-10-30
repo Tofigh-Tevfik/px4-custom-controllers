@@ -1,11 +1,3 @@
-/****************************************************************************
- *
- *   Portions derived from TinyMPC. See THIRD_PARTY_LICENSES.md.
- *
- * SPDX-License-Identifier: MIT
- *
- ****************************************************************************/
-
 #include "attitude_dynamics.hpp"
 
 tiny_MatrixNxNx computeAd(tinytype wx, tinytype wy, tinytype wz, tinytype Ts) {

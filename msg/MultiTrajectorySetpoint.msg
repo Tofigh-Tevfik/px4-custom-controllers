@@ -1,7 +1,3 @@
-# Copyright (c) 2026 Tofigh Tevfik. All rights reserved.
-#
-# SPDX-License-Identifier: BSD-3-Clause
-
 # multi_trajectory_setpoint.msg
 uint64 timestamp                # time since boot
 uint8 MAX_HORIZON = 20          # Const for array size; tune based on MPC needs (keep small for efficiency)
