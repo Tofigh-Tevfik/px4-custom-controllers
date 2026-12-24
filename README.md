@@ -176,12 +176,10 @@ any additional modules against the board flash limit.
 This firmware accompanies the paper:
 
 ```text
-Real-Time Onboard Deployment of Model Predictive Control and
-Differential-Flatness-Based Control for Quadrotor Tracking on
-Resource-Constrained PX4-Compatible Flight Controllers
+Real-Time Onboard Deployment of Model Predictive Control and Differential-Flatness-Based Control for Quadrotor Tracking on Resource-Constrained PX4-Compatible Flight Controllers
 ```
 
-Authors: Seyed Tofigh Hosseini Moghaddam, Erdem Arslan, and Melih Ersen.
+Authors: Seyed Tofigh Hosseini Moghaddam and Erdem Arslan.
 
 The paper PDF is not committed here by default. If a PDF is distributed with
 the repository, use an author-permitted preprint/manuscript version and keep
